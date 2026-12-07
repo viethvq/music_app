@@ -1,68 +1,98 @@
 # ViệtHVQ Music
 
-Ứng dụng nghe nhạc đa nền tảng (**Windows PC x64** & **Android OS**) hỗ trợ stream trực tiếp qua HTTP Range proxy cục bộ (kèm cache đĩa) và tải ngoại tuyến từ **kho Google Drive mặc định**, **Google Drive cá nhân**, và **NAS (SMB2/SMB3)**.
+Ứng dụng nghe nhạc đa nền tảng (**Windows PC x64** & **Android OS**) phát trực tiếp qua HTTP Range proxy cục bộ (kèm cache đĩa giới hạn dung lượng) và tải ngoại tuyến từ **kho Google Drive mặc định**, **Google Drive theo Link/API Key**, và **NAS (SMB2/SMB3)**.
 
 ---
 
 ## Tính năng chính
 
-- **Kho nhạc Google Drive công khai mặc định:** Nhúng sẵn danh sách kho nhạc khi build; hỗ trợ nhiều kho cùng lúc, tự khởi tạo và tự quét tuần tự khi mở ứng dụng lần đầu để nghe ngay không cần đăng nhập.
-- **Google Drive công khai theo Link/API Key:** Cho phép người dùng tự thêm kho Drive chia sẻ bất kỳ chỉ với Link/Folder ID và API Key (hoặc dùng luôn API Key mặc định của app), không cần đăng nhập Google.
+- **Kho nhạc Google Drive công khai mặc định:** Nhúng sẵn danh sách kho nhạc khi build; hỗ trợ nhiều kho cùng lúc, tự khởi tạo và mở app lần đầu có sẵn toàn bộ thư viện để nghe ngay không cần đăng nhập.
+- **Thêm kho Google Drive trong app (Link/Folder ID + API Key):** Dán trực tiếp Link thư mục chia sẻ hoặc Folder ID; có thể để trống ô API Key để dùng luôn key mặc định của app hoặc nhập key riêng, bấm **Kiểm tra** trước khi lưu.
 - **Kết nối NAS SMB2/SMB3 (`dart_smb2` / `libsmb2`):** Hỗ trợ IP/hostname LAN, **domain public** (ví dụ `abc.name.vn`), cổng NAT tuỳ chỉnh, bắt buộc mã hoá SMB3 (`AES-GCM`/`AES-CCM`), tự động kết nối lại; không sử dụng SMBv1.
-- **Phát nhạc chất lượng cao (`media_kit` / `libmpv`):** Hỗ trợ `MP3`, `FLAC`, `M4A`, `MP4`, `AAC`, `ALAC`, `OGG`, `OGA`, `Opus`, `WAV`, `AIF`, `AIFF`, `WMA`, `APE`, `WV`, `DSF`, `DFF`, `MKA`, `WebM`; tua bài mượt qua proxy HTTP Range cục bộ và lưu cache tự động.
-- **Thư viện thông minh:** Đọc metadata từng phần (`TagReader` cho ID3v1/v2, FLAC, Vorbis/Opus, MP4/M4A, WAV, DSF — không tải cả file); tìm kiếm tiếng Việt không dấu; duyệt theo Album, Nghệ sĩ, Bài hát, Thể loại, Thư mục, Playlist (kéo thả sắp xếp), Yêu thích, Ngoại tuyến.
-- **Tải thư viện < 1 giây & tự động cập nhật:** Nhúng sẵn `catalog/catalog.json.gz` (chỉ ~35 KB cho ~450 bài) kèm đồng bộ ngầm qua `ETag`; người dùng mới mở app là có ngay toàn bộ thư viện mà không phải chờ quét Drive. Các kho người dùng tự thêm hỗ trợ duyệt thư mục song song + hiện bài hát nhanh trước khi đọc tag nền.
-- **Trải nghiệm phát nhạc:** Giao diện Material 3 thích ứng Desktop & Mobile, màu nhấn động theo ảnh bìa album, Equalizer 10-band + ReplayGain + tốc độ phát, lời bài hát đồng bộ (`.lrc` cạnh file / nhúng / LRCLIB), hẹn giờ tắt nhạc, điều khiển trên màn hình khoá & thông báo Android (`audio_service`).
+- **Tải danh mục < 1 giây & ảnh bìa tải lười:** Nhúng sẵn `catalog/catalog.json.gz` v2 (~37 KB cho ~450 bài) kèm đồng bộ ngầm qua `ETag`; ảnh bìa khử trùng lặp SHA-1 trong `catalog/covers/` chỉ tải những album thực sự hiển thị rồi lưu cache đĩa vĩnh viễn. Các kho người dùng tự thêm hỗ trợ duyệt thư mục song song + hiện danh sách bài hát nhanh trước khi đọc tag nền.
+- **Phát nhạc chất lượng cao (`media_kit` / `libmpv`):** Hỗ trợ `MP3`, `FLAC`, `M4A`, `MP4`, `AAC`, `ALAC`, `OGG`, `OGA`, `Opus`, `WAV`, `AIF`, `AIFF`, `WMA`, `APE`, `WV`, `DSF`, `DFF`, `MKA`, `WebM`; tua bài mượt qua proxy HTTP Range cục bộ.
+- **Thư viện & Trải nghiệm phát nhạc:** Đọc metadata từng phần (`TagReader` cho ID3v1/v2, FLAC, Vorbis/Opus, MP4/M4A, WAV, DSF); tìm kiếm tiếng Việt không dấu; duyệt theo Album, Nghệ sĩ, Bài hát, Thể loại, Thư mục, Playlist (kéo thả sắp xếp), Yêu thích, Ngoại tuyến; Material 3 + màu nhấn động theo ảnh bìa, Equalizer 10-band + ReplayGain + tốc độ phát, lời bài hát đồng bộ (`.lrc` cạnh file / nhúng / LRCLIB), hẹn giờ tắt nhạc, điều khiển màn hình khoá Android (`audio_service`), biểu tượng nhận diện đồng bộ trên Windows & Android.
 
 ---
 
-## 1. Kiến trúc mã nguồn
+## 1. Kiến trúc mã nguồn & Cơ chế Stream/Cache
 
 ```text
-MusicSource (SmbSource / GDriveSource [OAuth hoặc Public API Key])
-   │
-   ▼
-LibraryScanner + TagReader ──► SQLite (WAL) + ArtworkCache
-   │
-   ▼
-StreamProxy (HTTP Range + Disk Cache) / OfflineManager
-   │
-   ▼
+CatalogService (catalog.json.gz v2 + ETag) ──► SQLite (WAL) ◄── LibraryScanner + TagReader
+                                                  │
+ArtworkCache (tải lười catalog/covers/*.img) ◄────┤
+                                                  ▼
+StreamProxy (HTTP Range 127.0.0.1 + Disk Cache) / OfflineManager
+                                                  │
+                                                  ▼
 PlayerController (media_kit + 10-band EQ + ReplayGain + audio_service)
 ```
 
 | Thư mục / File | Vai trò chính |
 | --- | --- |
-| `lib/main.dart`, `lib/app.dart` | Khởi tạo toàn bộ service, tự tạo/cập nhật các kho Drive công khai mặc định và quét nền lúc khởi động. |
+| `lib/main.dart`, `lib/app.dart` | Khởi tạo service (`AppScope`), tự seed kho mặc định, nạp `catalog.json.gz` nhúng sẵn và đồng bộ nền qua `ETag`. |
 | `lib/core/` | `utils.dart` (tìm kiếm tiếng Việt không dấu, nhận diện đuôi âm thanh, định dạng), `app_log.dart` (ghi log vào `<supportDir>/viethvq_music.log`). |
 | `lib/data/` | `models.dart` (`SourceConfig`, `Track`, `Album`, `Artist`, `Playlist`, `PlayRepeatMode`), `database.dart` (SQLite WAL), `library_repository.dart`. |
-| `lib/sources/` | `music_source.dart`, `smb_source.dart` (`Smb2Pool`), `gdrive_auth.dart` (OAuth 2.0 PKCE + `BuiltInPublicDrive`), `gdrive_source.dart`, `source_manager.dart`. |
-| `lib/scanner/` | `tag_reader.dart` (partial-read metadata & ảnh bìa), `library_scanner.dart`. |
+| `lib/sources/` | `music_source.dart`, `smb_source.dart` (`Smb2Pool`), `gdrive_auth.dart` (`BuiltInPublicDrive` + lớp OAuth), `gdrive_source.dart` (`publicApiKey`, `extractFolderId`, `testPublicFolder`), `source_manager.dart`. |
+| `lib/scanner/` | `tag_reader.dart` (partial-read metadata & ảnh bìa), `library_scanner.dart` (duyệt thư mục song song + hiện nhanh 2 pha + 8 luồng cho Drive). |
 | `lib/player/` | `stream_proxy.dart`, `offline_manager.dart`, `audio_handler.dart`, `player_controller.dart`. |
-| `lib/services/` | `secure_store.dart`, `artwork_cache.dart`, `settings_service.dart`, `lyrics_service.dart`, `catalog_service.dart`. |
-| `tool/`, `catalog/` | `tool/build_catalog.dart`, `.github/workflows/update_catalog.yml`, `catalog/catalog.json.gz` (danh mục dựng sẵn + GitHub Actions cập nhật tự động). |
+| `lib/services/` | `secure_store.dart`, `artwork_cache.dart` (cache đĩa + tải lười từ `coversBaseUrl`), `settings_service.dart`, `lyrics_service.dart`, `catalog_service.dart`. |
 | `lib/ui/` | `theme.dart`, `shell/app_shell.dart`, `player/` (Now Playing, EQ, Lyrics), `screens/` (Home, Library, Detail, Search, Sources, Settings, SMB/GDrive dialogs), `widgets/`. |
-| `packaging/` | `windows/aurora_music.iss` (Inno Setup), `android/key.properties.example`, cùng cấu hình cục bộ được `.gitignore` (`gdrive_oauth.json`, `gdrive_public.json`). |
-| `test/` | `source_manager_test.dart`, `tag_reader_test.dart`, `utils_test.dart`. |
+| `tool/`, `.github/workflows/`, `catalog/` | `tool/build_catalog.dart` (quét tăng dần xuất `catalog.json.gz` v2 + `catalog/covers/<sha1>.img`), `update_catalog.yml` (GitHub Actions chạy mỗi 6 giờ hoặc chạy tay). |
+| `packaging/` | `windows/aurora_music.iss` (Inno Setup + icon app), `android/key.properties.example`, cùng cấu hình cục bộ được `.gitignore` (`gdrive_oauth.json`, `gdrive_public.json`). |
+| `test/` | `catalog_service_test.dart`, `source_manager_test.dart`, `tag_reader_test.dart`, `utils_test.dart`. |
+
+### Cơ chế Stream & Dung lượng trên thiết bị
+
+| Thành phần lưu trữ | Cơ chế hoạt động | Giới hạn & Dọn dẹp |
+| --- | --- | --- |
+| **Tầng phát (`StreamProxy`)** | Phát theo thứ tự ưu tiên: `offline/` -> `streams/<id>.cache` -> stream từng đoạn byte (`Range: bytes=...`) trực tiếp từ Drive/NAS. | File tạm `.part` tự xoá ngay nếu chuyển bài giữa chừng; chỉ lưu `.cache` khi nghe trọn vẹn bài (`<= 150 MB`). |
+| **Cache nhạc (`streams/`)** | Tránh tốn lại băng thông/quota khi nghe lại bài cũ. | Giới hạn mặc định **1 GB** (chỉnh được trong **Cài đặt**), tự xoá bài **lâu không nghe nhất (LRU)**; có nút **Xoá bộ nhớ đệm**. |
+| **Ảnh bìa (`artwork/`)** | Chỉ tải lười những album người dùng mở xem hoặc phát. | Toàn bộ 67 ảnh kho mặc định hiện chỉ **~13 MB** (chỉ tải các ảnh bạn xem). |
+| **Danh mục (`library.db`)** | Nạp từ `catalog.json.gz` trong ~60 ms. | Rất nhẹ (**< 1–2 MB**). |
 
 ---
 
-## 2. Hướng dẫn thêm kho nhạc
+## 2. Hướng dẫn thêm album, kho nhạc & thao tác trên GitHub
 
-### 2.1. Thêm kho Google Drive công khai mặc định (nghe ngay không cần đăng nhập)
+### 2.1. Thiết lập GitHub 1 lần duy nhất (để ảnh bìa & tự cập nhật hoạt động)
 
-Phù hợp khi chia sẻ app cho người khác dùng chung các thư mục nhạc bạn quản lý:
+1. **Chuyển repository sang Public:** Vào repo GitHub -> **Settings -> General -> Danger Zone -> Change repository visibility -> Make public**.
+   - *(Repo chỉ chứa mã nguồn, `catalog/catalog.json.gz` và ảnh bìa; toàn bộ API key/secret đều nằm trong `.gitignore`, không có trên GitHub).*
+   - *(Nếu giữ Private, `raw.githubusercontent.com` trả về `HTTP 404` -> app không tải được ảnh bìa và không tự đồng bộ album mới).*
+2. **Thêm Secret `GDRIVE_PUBLIC_JSON`:**
+   - Vào **Settings -> Secrets and variables -> Actions -> New repository secret**.
+   - **Name:** `GDRIVE_PUBLIC_JSON`
+   - **Secret:** Dán toàn bộ nội dung file `packaging/gdrive_public.json` trên máy của bạn -> bấm **Add secret**.
+3. **Bật quyền ghi cho GitHub Actions:**
+   - Vào **Settings -> Actions -> General -> Workflow permissions** -> chọn **Read and write permissions** -> **Save**.
 
-1. **Chia sẻ thư mục nhạc trên Google Drive:**
-   - Chuột phải thư mục chứa nhạc -> **Chia sẻ** -> **Bất kỳ ai có đường liên kết** với quyền **Người xem**.
-   - Lấy **Folder ID** từ URL (phần mã sau `/folders/`).
-2. **Tạo API Key trên Google Cloud Console:**
-   - Vào **APIs & Services -> Library** -> bật **Google Drive API**.
-   - Vào **APIs & Services -> Credentials -> + Create Credentials -> API key**.
-   - Nên bấm **Edit API key -> API restrictions -> Restrict key** -> chỉ chọn **Google Drive API** -> **Save**.
-3. **Khai báo vào `packaging/gdrive_public.json`:**
-   - Thêm các kho vào mảng `sources` (có thể dùng chung 1 `api_key` cho nhiều thư mục hoặc dùng key riêng):
+### 2.2. Thao tác khi upload thêm album / bài hát mới vào kho có sẵn
 
+Khi bạn thêm album hoặc bài hát mới vào thư mục Google Drive của các kho mặc định:
+
+1. **Trên Google Drive:**
+   - Upload thư mục album/bài mới vào kho nhạc (ví dụ `Kho nhạc ViệtHVQ 1` hoặc `Kho nhạc ViệtHVQ 2`).
+   - *Để hiện ảnh bìa đẹp:* nên nhúng ảnh bìa vào tag file nhạc hoặc đặt kèm file `cover.jpg` / `folder.jpg` (`<= 5 MB`) trong thư mục album.
+2. **Trên GitHub (cập nhật `catalog.json.gz` và `catalog/covers/`):**
+   - **Tự động:** Không cần làm gì — workflow `.github/workflows/update_catalog.yml` tự chạy **6 giờ/lần**, chỉ đọc tag + trích ảnh bìa cho bài mới, tự dọn ảnh thừa và tự commit vào `catalog/`.
+   - **Cập nhật ngay lập tức bằng 1 nút bấm:**
+     1. Mở repo trên GitHub -> chọn tab **Actions**.
+     2. Ở cột trái chọn **Update Music Catalog**.
+     3. Bấm **Run workflow** -> chọn nhánh `main` -> bấm **Run workflow** (chờ ~20–60 giây cho tới khi hiện dấu tích xanh).
+   - *(Hoặc chạy từ máy tính cá nhân nếu muốn: `dart run tool/build_catalog.dart`, rồi `git add catalog/` -> `git commit` -> `git push`).*
+3. **Phía người dùng:** **Không cần tải hay cài lại app** — chỉ cần mở lại app (tự đồng bộ nền qua `ETag` < 1 giây) hoặc bấm **Quét lại** trong mục **Nguồn NAS / Drive** là album mới và ảnh bìa tự hiện lên.
+
+### 2.3. Thêm kho Google Drive mặc định mới (kho 3, 4...)
+
+| Tình huống cập nhật | Có cần build lại app không? |
+| --- | --- |
+| Upload thêm album/bài hát vào kho **đã có sẵn** | **Không** — chỉ cần chạy **Update Music Catalog** trên GitHub (hoặc đợi lịch 6 giờ). |
+| Thêm **kho Drive mới** (kho 3, 4...), đổi tên kho, đổi `folder_id` hoặc `api_key` | **Có** — làm theo 5 bước dưới đây để nhúng cấu hình kho mới vào app. |
+
+1. **Chia sẻ thư mục Drive mới:** Chuột phải thư mục -> **Chia sẻ -> Bất kỳ ai có đường liên kết -> Người xem**, copy **Folder ID** (đoạn mã sau `/folders/`).
+2. **Lấy/dùng API Key:** Trên [Google Cloud Console](https://console.cloud.google.com/), bật **Google Drive API**, tạo/dùng **API Key** (giới hạn *API restrictions -> Google Drive API*). Có thể dùng chung 1 API Key hoặc tạo key riêng cho từng kho.
+3. **Cập nhật `packaging/gdrive_public.json`:**
    ```json
    {
      "sources": [
@@ -87,44 +117,26 @@ Phù hợp khi chia sẻ app cho người khác dùng chung các thư mục nh�
      ]
    }
    ```
+   - `id` bắt buộc bắt đầu bằng `builtin_gdrive_public` và không trùng nhau.
+   - *(Tuỳ chọn)* Có thể thêm `"catalog_url": "https://raw.githubusercontent.com/<user>/<repo>/main/catalog/catalog.json.gz"` ở cấp gốc JSON nếu tách riêng repo chứa catalog.
+4. **Đồng bộ lên GitHub:** Cập nhật lại giá trị Secret **`GDRIVE_PUBLIC_JSON`** trên GitHub bằng nội dung mới của `packaging/gdrive_public.json`, sau đó chạy `dart run tool/build_catalog.dart` (hoặc chạy **Run workflow** trên GitHub) và commit `catalog/`.
+5. **Build lại bộ cài:** Chạy `.\build_release.ps1 -Target all` để xuất bản `.exe` và `.apk` mới.
 
-   - **Quy ước `id`:** bắt buộc bắt đầu bằng `builtin_gdrive_public` (ví dụ `builtin_gdrive_public`, `builtin_gdrive_public_2`, `builtin_gdrive_public_3`...) và không trùng nhau.
+### 2.4. Thêm kho Google Drive trực tiếp trong app (Link/Folder ID + API Key)
 
-| Tình huống cập nhật | Có cần build lại app không? |
-| --- | --- |
-| Upload thêm bài hát / album vào kho **đã có sẵn** trong app | **Không** — GitHub Actions tự cập nhật `catalog/catalog.json.gz` mỗi 6 giờ (hoặc bấm chạy tay trên GitHub), app người dùng tự đồng bộ khi mở app hoặc bấm **Quét lại**. |
-| Thêm **kho Drive mới**, đổi tên kho, đổi `folder_id` hoặc `api_key` | **Có** — cập nhật `packaging/gdrive_public.json` (và secret `GDRIVE_PUBLIC_JSON` trên GitHub) rồi chạy lại `.\build_release.ps1`. |
-
-### 2.1.1. Bật tự động cập nhật danh mục trên GitHub Actions (khuyên dùng)
-
-1. Trên GitHub repo -> **Settings -> Secrets and variables -> Actions -> New repository secret**.
-2. Tạo secret tên **`GDRIVE_PUBLIC_JSON`** với giá trị là toàn bộ nội dung file `packaging/gdrive_public.json` trên máy của bạn.
-3. Workflow `.github/workflows/update_catalog.yml` sẽ tự chạy định kỳ **6 giờ/lần** (hoặc vào tab **Actions -> Update Music Catalog -> Run workflow** để chạy ngay lập tức), chỉ quét metadata các bài mới thêm và tự cập nhật `catalog/catalog.json.gz`.
-
-*(Nếu muốn chạy thủ công tại máy tính: `dart run tool/build_catalog.dart`).*
-
-### 2.2. Thêm kho Google Drive trực tiếp trong ứng dụng (Link/Folder ID + API Key)
-
-Người dùng cuối có thể tự thêm thư mục Google Drive chia sẻ công khai ngay trong ứng dụng mà **không cần đăng nhập Google**:
+Người dùng cuối có thể tự thêm thư mục Drive chia sẻ công khai bất kỳ ngay trong app mà **không cần đăng nhập Google**:
 
 1. Bật chia sẻ thư mục trên Google Drive ở chế độ **"Bất kỳ ai có đường liên kết -> Người xem"**.
 2. Trong ViệtHVQ Music -> **Nguồn NAS / Drive -> Thêm Google Drive**:
    - Dán **Link thư mục** (hoặc **Folder ID**).
-   - Ở ô **Google API Key**: có thể **để trống để dùng luôn API Key mặc định của app**, hoặc nhập API Key riêng đã bật Google Drive API.
+   - Ở ô **Google API Key**: có thể **để trống để dùng luôn API Key mặc định của app**, hoặc nhập API Key riêng.
    - Bấm **Kiểm tra** -> **Lưu**.
 
-### 2.3. Thêm nguồn NAS (SMB2/SMB3 — LAN & Domain public)
+### 2.5. Thêm nguồn NAS (SMB2/SMB3 — LAN & Domain public)
 
-1. **Trên NAS (Synology / QNAP / TrueNAS / Samba / Windows Share):**
-   - Bật **Minimum SMB protocol = SMB2** và **Maximum SMB protocol = SMB3**.
-   - Bật **SMB3 Encryption** (bắt buộc hoặc tự động) nếu truy cập qua Internet.
-   - Tạo tài khoản chỉ đọc (Read-only) riêng cho thư mục nhạc.
-2. **Nếu truy cập qua Domain public (ví dụ `abc.name.vn`):**
-   - Trên Router/Modem, mở Port Forwarding từ cổng ngoài tuỳ chọn (ví dụ `4450` hoặc `10445`) về IP LAN của NAS cổng `445` (nhiều nhà mạng chặn cổng `445`).
-   - Trỏ DDNS / tên miền về IP WAN.
-3. **Trong ViệtHVQ Music -> Nguồn NAS / Drive -> Thêm NAS (SMB2/3):**
-   - Nhập **Domain hoặc IP NAS**, **Cổng** (`445` trong LAN hoặc cổng ngoài đã NAT), **Tên thư mục chia sẻ (Share)** (có thể bấm **Tải Share** để chọn nhanh), tài khoản/mật khẩu và bật **Bắt buộc mã hoá SMB3** khi đi qua Internet.
-   - Bấm **Kiểm tra** -> **Lưu**.
+1. **Trên NAS (Synology / QNAP / TrueNAS / Samba / Windows Share):** bật **Minimum SMB = SMB2**, **Maximum SMB = SMB3**, bật **SMB3 Encryption** (nếu truy cập qua Internet) và tạo tài khoản chỉ đọc (Read-only).
+2. **Nếu truy cập qua Domain public (ví dụ `abc.name.vn`):** mở Port Forwarding trên Router từ cổng ngoài tuỳ chọn (ví dụ `4450` hoặc `10445`) về IP LAN của NAS cổng `445`, trỏ DDNS về IP WAN.
+3. **Trong ViệtHVQ Music -> Nguồn NAS / Drive -> Thêm NAS (SMB2/3):** điền **Domain hoặc IP NAS**, **Cổng**, **Tên thư mục chia sẻ (Share)** (hoặc bấm **Tải Share**), tài khoản/mật khẩu, bật **Bắt buộc mã hoá SMB3** khi đi qua Internet -> **Kiểm tra** -> **Lưu**.
 
 ---
 
@@ -135,46 +147,46 @@ Người dùng cuối có thể tự thêm thư mục Google Drive chia sẻ cô
 | Nền tảng | Thành phần bắt buộc |
 | --- | --- |
 | **Chung** | **Flutter SDK `>= 3.47.0`** (Dart SDK `^3.10.0`), kết nối Internet trong lần build đầu để `dart_smb2` tải thư viện `libsmb2` nhị phân. |
-| **Windows** | **Visual Studio Build Tools** (workload *Desktop development with C++*, bắt buộc có thành phần **C++ ATL** `Microsoft.VisualStudio.Component.VC.ATL`), Windows SDK, **Inno Setup 6 hoặc 7** (nếu đóng gói `Setup.exe`). |
+| **Windows** | **Visual Studio Build Tools** (workload *Desktop development with C++*, bắt buộc có **C++ ATL** `Microsoft.VisualStudio.Component.VC.ATL`), Windows SDK, **Inno Setup 6 hoặc 7**. |
 | **Android** | **JDK 17** (`JAVA_HOME`), **Android SDK** (`ANDROID_HOME`, `minSdk = 24`). |
 
 ### Các lệnh phát triển & đóng gói (Windows PowerShell 5.1)
 
 > Lưu ý: Windows PowerShell 5.1 dùng dấu `;` và kiểm tra `$LASTEXITCODE` (không dùng `&&`).
 
-1. **Khởi tạo thư mục `windows/` & `android/` lần đầu (hoặc khi đổi cấu hình nền tảng):**
+1. **Khởi tạo thư mục `windows/` & `android/` lần đầu (hoặc khi đổi cấu hình gốc):**
    ```powershell
    .\setup.ps1
    ```
-   Script sẽ tạo khung nền tảng, cấu hình quyền phát nền + `minSdk = 24` cho Android, tắt `kotlin.incremental` trên Windows, đặt tiêu đề cửa sổ Windows và chạy `flutter pub get`.
-
 2. **Chạy thử chế độ phát triển:**
    ```powershell
    flutter run -d windows
    flutter run -d android
    ```
-
 3. **Kiểm tra tĩnh & Unit test:**
    ```powershell
    flutter analyze; if ($LASTEXITCODE -eq 0) { flutter test }
    ```
-
-4. **Build phát hành (tự động nạp `gdrive_oauth.json`, `gdrive_public.json` và chạy test):**
+4. **Cập nhật `catalog/catalog.json.gz` & `catalog/covers/` từ máy tính:**
+   ```powershell
+   dart run tool/build_catalog.dart
+   ```
+5. **Build phát hành (tự động nạp `gdrive_oauth.json`, `gdrive_public.json`, nhúng `catalog.json.gz` và chạy test):**
    ```powershell
    .\build_release.ps1 -Target all
    ```
    - Chỉ build Windows: `.\build_release.ps1 -Target windows`
    - Chỉ build Android: `.\build_release.ps1 -Target android`
    - Bỏ qua chạy test khi đã kiểm thử trước: thêm `-SkipTests`
-   - Ký bản Android Release bằng keystore riêng: sao chép `packaging/android/key.properties.example` thành `android/key.properties` và điền thông tin keystore trước khi build.
+   - Ký APK Release bằng keystore riêng: sao chép `packaging/android/key.properties.example` thành `android/key.properties` và điền thông tin keystore trước khi build.
 
 ### Thành phẩm đầu ra trong `dist/`
 
 | File / Thư mục | Nền tảng | Mô tả |
 | --- | --- | --- |
-| `dist\VietHVQMusic-Setup-1.0.0.exe` | Windows | Bộ cài đặt Windows (đóng gói bằng Inno Setup). |
+| `dist\VietHVQMusic-Setup-1.0.0.exe` | Windows | Bộ cài đặt Windows (Inno Setup, gắn logo ứng dụng). |
 | `dist\windows-portable\music_app.exe` | Windows | Bản chạy trực tiếp không cần cài đặt (Portable). |
-| `dist\VietHVQMusic-1.0.0.apk` | Android | File cài đặt Android (`minSdk 24`). |
+| `dist\VietHVQMusic-1.0.0.apk` | Android | File cài đặt Android (`com.viethvq.music_app`, `minSdk 24`). |
 
 ---
 
@@ -182,17 +194,17 @@ Người dùng cuối có thể tự thêm thư mục Google Drive chia sẻ cô
 
 | Triệu chứng | Nguyên nhân & Cách xử lý |
 | --- | --- |
-| `Lỗi 403: access_denied` khi đăng nhập Google | App trên Google Cloud đang ở *Testing* và Gmail chưa nằm trong *Test users*. Vào **Google Auth Platform -> Audience** bấm **Publish app** hoặc thêm Gmail vào **Test users**. |
-| Cảnh báo *"Google chưa xác minh ứng dụng này"* | Bình thường với app cá nhân bật Production chưa kiểm định CASA. Bấm **Nâng cao** -> **Đi tới ... (không an toàn)** rồi **tích chọn ô cấp quyền đọc Google Drive**. |
-| `Lỗi Drive (403)` khi tải thư mục | Kiểm tra đã bật **Google Drive API** trong Google Cloud Project chưa, và nhớ tích ô cấp quyền đọc Drive khi đăng nhập. |
+| Không hiện ảnh bìa / log ghi `[CAT] syncFromUrl HTTP 404` | Repo GitHub chứa `catalog/` đang để **Private**. Vào GitHub repo -> **Settings -> General -> Danger Zone -> Change visibility -> Make public** rồi mở lại app. |
+| 1 bài hát báo lỗi `403 downloadQuotaExceeded` | Quá nhiều lượt nghe cùng 1 file nặng trong 24h nên chạm giới hạn băng thông tạm thời của Google Drive cho riêng file đó (các bài khác vẫn phát bình thường; giảm tải bằng AAC/MP3 hoặc chia kho). |
 | `Access to the path ... is denied` khi build Windows | Tiến trình `music_app.exe` trong `dist\windows-portable` đang chạy và khoá DLL. Đóng hoàn toàn ứng dụng rồi chạy lại `.\build_release.ps1`. |
-| Cần kiểm tra chi tiết lỗi SMB / quét thư viện | Mở app -> **Nguồn NAS / Drive -> Xem log** (hoặc mở file `viethvq_music.log` trong `AppData\Roaming\VietHVQ\VietHVQMusic` trên Windows). |
+| Cần kiểm tra chi tiết lỗi kết nối / quét / đồng bộ | Mở app -> **Nguồn NAS / Drive -> Xem log** (hoặc xem file `AppData\Roaming\VietHVQ\VietHVQMusic\viethvq_music.log` trên Windows). |
 
 ---
 
 ## 5. Bảo mật cấu hình
 
-Các file chứa thông tin nhạy cảm đã được khai báo trong `.gitignore` để tránh lộ khi đẩy lên Git:
+Các file nhạy cảm và bản build nhị phân đã được khai báo trong `.gitignore` để tránh lộ khi đẩy lên GitHub Public:
 - `packaging/gdrive_oauth*.json` (OAuth Client ID & Client Secret)
 - `packaging/gdrive_public*.json` (API Key & Folder ID kho mặc định)
 - `android/key.properties`, `*.jks` (Khoá ký APK Android)
+- `build/`, `dist/` (File biên dịch & bộ cài nhị phân)

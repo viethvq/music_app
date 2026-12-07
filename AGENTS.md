@@ -7,10 +7,10 @@ Tài liệu tham chiếu kiến trúc, quy ước kỹ thuật và quy trình ki
 ## 1. Tổng quan dự án
 
 - **Tên hiển thị:** ViệtHVQ Music (`package: music_app`, Android `applicationId: com.viethvq.music_app`)
-- **Mục tiêu:** Trình phát nhạc đa nền tảng (**Windows x64** & **Android**) hỗ trợ phát trực tiếp (stream qua HTTP Range proxy + cache đĩa) và tải offline từ:
+- **Mục tiêu:** Trình phát nhạc đa nền tảng (**Windows x64** & **Android**) hỗ trợ phát trực tiếp (stream qua HTTP Range proxy + cache đĩa LRU 1 GB) và tải offline từ:
   1. **NAS qua SMB2/SMB3** (IP LAN hoặc domain public + cổng NAT tuỳ chỉnh, hỗ trợ mã hoá SMB3; không hỗ trợ SMBv1).
-  2. **Google Drive công khai mặc định** (chia sẻ công khai + API Key, tự khởi tạo và tự quét khi mở app không cần đăng nhập).
-  3. **Google Drive cá nhân** (OAuth 2.0 PKCE loopback + Drive API v3).
+  2. **Google Drive công khai mặc định** (chia sẻ công khai + API Key, tự khởi tạo và nạp danh mục `catalog/catalog.json.gz` v2 + tải lười ảnh bìa `catalog/covers/` khi mở app không cần đăng nhập).
+  3. **Google Drive người dùng tự thêm** (nhập trực tiếp Link/Folder ID + API Key tuỳ chọn dùng chung key mặc định của app; lớp OAuth 2.0 PKCE vẫn được giữ trong `gdrive_auth.dart` để tương thích ngược).
 - **Môi trường yêu cầu:**
   - Flutter `>= 3.47.0` / Dart SDK `^3.10.0` (đã kiểm chứng trên Flutter `3.50.2` / Dart `3.14.2`)
   - Windows: Visual Studio Build Tools (gồm **C++ ATL** `Microsoft.VisualStudio.Component.VC.ATL`), Windows SDK, Inno Setup 6/7
@@ -26,15 +26,15 @@ Tài liệu tham chiếu kiến trúc, quy ước kỹ thuật và quy trình ki
 | `lib/main.dart`, `lib/app.dart` | Khởi tạo toàn bộ service (`AppServices` truyền qua `AppScope`), seed các kho Drive mặc định và quét nền lúc khởi động. |
 | `lib/core/` | `utils.dart` (chuẩn hoá tìm kiếm tiếng Việt không dấu, định dạng thời lượng, nhận diện đuôi âm thanh), `app_log.dart` (ghi log vào `<supportDir>/viethvq_music.log`). |
 | `lib/data/` | `models.dart` (`SourceConfig`, `Track`, `Album`, `Artist`, `Playlist`, `PlayRepeatMode`), `database.dart` (SQLite WAL), `library_repository.dart`. |
-| `lib/sources/` | `music_source.dart` (interface `MusicSource`), `smb_source.dart` (`Smb2Pool` qua `dart_smb2`), `gdrive_auth.dart` (OAuth 2.0 PKCE + `DriveClientCredentials` + `BuiltInPublicDrive`), `gdrive_source.dart` (Drive API v3 chế độ OAuth & `publicApiKey`), `source_manager.dart`. |
-| `lib/scanner/` | `tag_reader.dart` (partial-read ID3v1/v2, FLAC, Vorbis/Opus, MP4/M4A, WAV, DSF), `library_scanner.dart`. |
-| `lib/player/` | `stream_proxy.dart` (local HTTP Range server + disk cache), `offline_manager.dart`, `audio_handler.dart` (`AuroraAudioHandler`), `player_controller.dart` (`media_kit` + 10-band EQ + ReplayGain + `audio_service`). |
-| `lib/services/` | `secure_store.dart`, `artwork_cache.dart`, `settings_service.dart`, `lyrics_service.dart` (`.lrc` cạnh file + LRCLIB API), `catalog_service.dart` (nạp/đồng bộ `catalog.json.gz`). |
-| `tool/`, `.github/workflows/` | `tool/build_catalog.dart` (quét tăng dần xuất `catalog/catalog.json.gz`), `update_catalog.yml` (GitHub Actions chạy mỗi 6 giờ). |
-| `catalog/` | `catalog.json.gz` (danh mục bài hát dựng sẵn cho các kho Drive mặc định, nhúng asset + đồng bộ ETag). |
-| `lib/ui/` | `theme.dart` (Material 3 + dynamic color), `shell/app_shell.dart`, `player/` (`now_playing_screen`, `equalizer_sheet`, `lyrics_view`), `screens/` (`home`, `library`, `detail`, `search`, `sources`, `settings`, `smb_source_dialog`, `gdrive_source_dialog`), `widgets/`. |
-| `packaging/` | `windows/aurora_music.iss` (Inno Setup), `android/key.properties.example`, và các file cấu hình cục bộ được `.gitignore`: `gdrive_oauth.json`, `gdrive_public.json`. |
-| `test/` | `source_manager_test.dart`, `tag_reader_test.dart`, `utils_test.dart`. |
+| `lib/sources/` | `music_source.dart` (interface `MusicSource`), `smb_source.dart` (`Smb2Pool` qua `dart_smb2`), `gdrive_auth.dart` (OAuth 2.0 PKCE + `BuiltInPublicDrive` + `coversBaseUrl`), `gdrive_source.dart` (Drive API v3 chế độ OAuth & `publicApiKey`, `extractFolderId`, `testPublicFolder`), `source_manager.dart`. |
+| `lib/scanner/` | `tag_reader.dart` (partial-read ID3v1/v2, FLAC, Vorbis/Opus, MP4/M4A, WAV, DSF), `library_scanner.dart` (duyệt thư mục song song + quét 2 pha quick-list `mtime: 0` rồi đọc tag nền 8 luồng Drive / 4 luồng SMB). |
+| `lib/player/` | `stream_proxy.dart` (local HTTP Range server + disk cache LRU), `offline_manager.dart`, `audio_handler.dart` (`AuroraAudioHandler`), `player_controller.dart` (`media_kit` + 10-band EQ + ReplayGain + `audio_service`). |
+| `lib/services/` | `secure_store.dart`, `artwork_cache.dart` (`ChangeNotifier` + tải lười `ensure()` từ `coversBaseUrl`), `settings_service.dart`, `lyrics_service.dart` (`.lrc` cạnh file + LRCLIB API), `catalog_service.dart` (nạp/đồng bộ `catalog.json.gz` v2 theo ETag). |
+| `tool/`, `.github/workflows/` | `tool/build_catalog.dart` (quét tăng dần xuất `catalog.json.gz` v2 + trích/dọn `catalog/covers/<sha1>.img`), `update_catalog.yml` (GitHub Actions chạy mỗi 6 giờ + `workflow_dispatch`). |
+| `catalog/` | `catalog.json.gz` (danh mục v2 có `ck`, nhúng asset) và `catalog/covers/<sha1>.img` (ảnh bìa khử trùng lặp cho tải lười). |
+| `lib/ui/` | `theme.dart` (Material 3 + dynamic color), `shell/app_shell.dart`, `player/` (`now_playing_screen`, `equalizer_sheet`, `lyrics_view`), `screens/` (`home`, `library`, `detail`, `search`, `sources`, `settings`, `smb_source_dialog`, `gdrive_source_dialog` chế độ Link/API Key), `widgets/` (`ArtworkWidget` tự tải lười khi cần). |
+| `packaging/`, `windows/`, `android/` | `windows/aurora_music.iss` (Inno Setup gắn `SetupIconFile`), `windows/runner/resources/app_icon.ico`, `android/app/src/main/res/mipmap-*/ic_launcher.png`, `android/key.properties.example`, cùng các file cục bộ `.gitignore`: `gdrive_oauth.json`, `gdrive_public.json`. |
+| `test/` | `catalog_service_test.dart`, `source_manager_test.dart`, `tag_reader_test.dart`, `utils_test.dart`. |
 
 ---
 
@@ -45,12 +45,12 @@ Hai file JSON cục bộ trong `packaging/` đã được thêm vào `.gitignore
 | File | Mục đích | Cơ chế nạp lúc build (`build_release.ps1`) |
 | --- | --- | --- |
 | `packaging/gdrive_oauth.json` | OAuth Client loại **Desktop app** từ Google Cloud (`installed.client_id`, `installed.client_secret`) để người dùng đăng nhập Drive cá nhân. | Truyền qua `--dart-define=GDRIVE_CLIENT_ID=...` và `--dart-define=GDRIVE_CLIENT_SECRET=...`. |
-| `packaging/gdrive_public.json` | Mảng `sources` chứa các thư mục Google Drive chia sẻ công khai mặc định (`id`, `name`, `folder_id`, `api_key`). | Encode JSON UTF-8 sang Base64 và truyền qua `--dart-define=GDRIVE_PUBLIC_SOURCES_B64=...`. |
+| `packaging/gdrive_public.json` | Mảng `sources` chứa các thư mục Google Drive chia sẻ công khai mặc định (`id`, `name`, `folder_id`, `api_key`), kèm tuỳ chọn `catalog_url`. | Encode JSON UTF-8 sang Base64 và truyền qua `--dart-define=GDRIVE_PUBLIC_SOURCES_B64=...` (và `--dart-define=GDRIVE_CATALOG_URL=...` nếu có). |
 
 ### Quy ước thêm kho nhạc công khai mặc định
-- Thêm phần tử vào mảng `sources` trong `packaging/gdrive_public.json` (bật chia sẻ *"Bất kỳ ai có đường liên kết -> Người xem"* trên Drive và bật *Google Drive API* cho API Key).
+- Thêm phần tử vào mảng `sources` trong `packaging/gdrive_public.json` (bật chia sẻ *"Bất kỳ ai có đường liên kết -> Người xem"* trên Drive và bật *Google Drive API* cho API Key), đồng thời **cập nhật lại GitHub Secret `GDRIVE_PUBLIC_JSON`** để workflow đồng bộ đúng danh sách kho.
 - `id` bắt buộc dùng tiền tố `builtin_gdrive_public` (vd: `builtin_gdrive_public`, `builtin_gdrive_public_2`, `builtin_gdrive_public_3`).
-- `SourceConfig.isBuiltInPublicDrive` dựa vào tiền tố này để ẩn nút **Chỉnh sửa / Xoá** trong `sources_screen.dart` và điều hướng `_create()` sang `GDriveSource.publicApiKey(...)`.
+- `SourceConfig.isBuiltInPublicDrive` dựa vào tiền tố này để ẩn nút **Chỉnh sửa / Xoá** trong `sources_screen.dart` và điều hướng `_create()` sang `GDriveSource.publicApiKey(...)`. Kho người dùng tự thêm qua giao diện dùng cờ `drivePublicApi: true` và lưu API Key tuỳ chọn tại `SecureStore.driveApiKey(id)` (fallback sang `BuiltInPublicDrive.defaultApiKey` nếu để trống).
 
 ---
 
@@ -58,7 +58,10 @@ Hai file JSON cục bộ trong `packaging/` đã được thêm vào `.gitignore
 
 - **Tránh self-deadlock trong `Future.whenComplete`:**
   - Không bao giờ viết `_pending[id] ??= _create(id).whenComplete(() => _pending.remove(id))` vì arrow function trả về chính `Future` vừa xoá khỏi map, làm `whenComplete` tự `await` chính nó vô hạn.
-  - Luôn dùng block `{ ... }` trả về `void` và kiểm tra `if (identical(_pending[id], future)) _pending.remove(id);` (xem `lib/sources/source_manager.dart`).
+  - Luôn dùng block `{ ... }` trả về `void` và kiểm tra `if (identical(_pending[id], future)) _pending.remove(id);` (áp dụng tại cả `lib/sources/source_manager.dart` và `ArtworkCache.ensure()` trong `lib/services/artwork_cache.dart`).
+- **Bảo toàn dữ liệu & nâng cấp catalog mượt:**
+  - `LibraryRepository.upsertTrack` dùng `COALESCE(excluded.cover_key, tracks.cover_key)` và `COALESCE(excluded.lyrics, tracks.lyrics)` để không mất cache ảnh bìa/lyrics cục bộ khi đồng bộ catalog; `CatalogService.importGzipBytes` kiểm tra thay đổi `coverKey` để tự cập nhật từ v1 lên v2.
+  - Repo GitHub chứa `catalog/` (hoặc `GDRIVE_CATALOG_URL`) phải ở chế độ **Public** để `CatalogService.syncFromUrl` và `ArtworkCache.ensure` không nhận `HTTP 404`.
 - **Không đổi định danh lưu trữ để tránh mất dữ liệu người dùng:**
   - Giữ nguyên `applicationId = "com.viethvq.music_app"` trong `android/app/build.gradle.kts`.
   - Giữ nguyên `CompanyName` (`VietHVQ`) và `ProductName` (`VietHVQMusic`) trong `windows/runner/Runner.rc` để `path_provider` tiếp tục trỏ đúng `AppData\Roaming\VietHVQ\VietHVQMusic\library.db`.
