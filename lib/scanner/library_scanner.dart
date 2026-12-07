@@ -125,50 +125,69 @@ class LibraryScanner extends ChangeNotifier {
       if (myRunId != _runId || _cancelled) return;
       AppLog.write('SCAN', 'source acquired for ${config.name}, roots=${source.scanRoots}');
 
-      // 1. Duyệt BFS thu thập file nhạc & ảnh bìa thư mục
-      final queue = Queue<(String ref, String display)>.from(source.scanRoots);
+      // 1. Duyệt thư mục song song thu thập file nhạc & ảnh bìa thư mục
+      final roots = source.scanRoots;
+      final rootRefs = {for (final r in roots) r.$1};
+      final queue = Queue<(String ref, String display)>.from(roots);
       final audioJobs = <_AudioJob>[];
       final folderCovers = <String, _CoverJob>{};
       final visitedDirs = <String>{};
       var dirCount = 0;
+      var inFlight = 0;
+      Object? rootError;
 
-      while (queue.isNotEmpty && !_cancelled && myRunId == _runId) {
-        final (dirRef, display) = queue.removeFirst();
-        if (!visitedDirs.add(dirRef)) continue;
-        dirCount++;
-        _update('Đang liệt kê thư mục ($dirCount)...', currentFile: display);
+      Future<void> dirWorker() async {
+        while (!_cancelled && myRunId == _runId && rootError == null) {
+          if (queue.isEmpty) {
+            if (inFlight == 0) return;
+            await Future<void>.delayed(const Duration(milliseconds: 20));
+            continue;
+          }
+          final (dirRef, display) = queue.removeFirst();
+          if (!visitedDirs.add(dirRef)) continue;
+          inFlight++;
+          final myDirNo = ++dirCount;
+          _update('Đang liệt kê thư mục ($myDirNo)...', currentFile: display);
 
-        List<RemoteEntry> entries;
-        try {
-          entries = await source
-              .list(dirRef)
-              .timeout(const Duration(seconds: 25));
-        } catch (e) {
-          AppLog.write('SCAN', 'list("$dirRef") error (dirCount=$dirCount): $e');
-          if (dirCount == 1) rethrow;
-          continue;
-        }
-        if (myRunId != _runId || _cancelled) return;
+          try {
+            final entries = await source
+                .list(dirRef)
+                .timeout(const Duration(seconds: 25));
+            if (myRunId != _runId || _cancelled) return;
 
-        for (final e in entries) {
-          if (_cancelled) break;
-          if (e.isDir) {
-            final childDisplay =
-                display.isEmpty ? e.name : '$display/${e.name}';
-            queue.add((e.ref, childDisplay));
-          } else if (isAudioFile(e.name)) {
-            audioJobs.add(_AudioJob(
-              entry: e,
-              parentRef: dirRef,
-              folderDisplay: display,
-            ));
-          } else if (_coverNames.contains(e.name.toLowerCase()) &&
-              e.size > 0 &&
-              e.size <= 10 * 1024 * 1024) {
-            folderCovers.putIfAbsent(dirRef, () => _CoverJob(dirRef, e.ref));
+            for (final e in entries) {
+              if (_cancelled) break;
+              if (e.isDir) {
+                final childDisplay =
+                    display.isEmpty ? e.name : '$display/${e.name}';
+                queue.add((e.ref, childDisplay));
+              } else if (isAudioFile(e.name)) {
+                audioJobs.add(_AudioJob(
+                  entry: e,
+                  parentRef: dirRef,
+                  folderDisplay: display,
+                ));
+              } else if (_coverNames.contains(e.name.toLowerCase()) &&
+                  e.size > 0 &&
+                  e.size <= 10 * 1024 * 1024) {
+                folderCovers.putIfAbsent(dirRef, () => _CoverJob(dirRef, e.ref));
+              }
+            }
+          } catch (e) {
+            AppLog.write(
+                'SCAN', 'list("$dirRef") error (dirCount=$myDirNo): $e');
+            if (rootRefs.contains(dirRef) && myDirNo == 1) {
+              rootError ??= e;
+            }
+          } finally {
+            inFlight--;
           }
         }
       }
+
+      final dirWorkers = config.isDrive ? 4 : 2;
+      await Future.wait(List.generate(dirWorkers, (_) => dirWorker()));
+      if (rootError != null) throw rootError!;
 
       if (myRunId != _runId || _cancelled) return;
 
@@ -176,6 +195,7 @@ class LibraryScanner extends ChangeNotifier {
       final existing = _repo.existingTracks(config.id);
       final seenRefs = <String>{};
       final toScan = <_AudioJob>[];
+      final quickAdds = <_AudioJob>[];
 
       for (final job in audioJobs) {
         seenRefs.add(job.entry.ref);
@@ -183,7 +203,34 @@ class LibraryScanner extends ChangeNotifier {
         final mtime = job.entry.modified.millisecondsSinceEpoch;
         if (old == null || old.size != job.entry.size || old.mtime != mtime) {
           toScan.add(job);
+          if (old == null) quickAdds.add(job);
         }
+      }
+
+      // Pha nhanh: đưa trước danh sách bài mới vào SQLite để người dùng nghe ngay
+      // trong khi metadata chi tiết được đọc dần ở pha sau.
+      if (quickAdds.isNotEmpty) {
+        _repo.transaction(() {
+          for (final job in quickAdds) {
+            final fb = _parseFilename(job.entry.name, job.folderDisplay);
+            _repo.upsertTrack(TrackWrite(
+              sourceId: config.id,
+              ref: job.entry.ref,
+              parentRef: job.parentRef,
+              folder: job.folderDisplay,
+              fileName: job.entry.name,
+              size: job.entry.size,
+              mtime: 0,
+              title: fb.title,
+              artist: fb.artist,
+              album: fb.album,
+              albumArtist: '',
+              genre: '',
+              trackNo: fb.trackNo,
+            ));
+          }
+        });
+        _repo.markChanged(immediate: true);
       }
 
       final removedIds = <int>[
@@ -203,7 +250,7 @@ class LibraryScanner extends ChangeNotifier {
       );
       notifyListeners();
 
-      // 3. Đọc tag song song tối đa 4 worker & ghi DB theo lô 20 bài
+      // 3. Đọc tag song song (tối đa 8 worker cho Drive, 4 cho SMB) & ghi DB theo lô 20 bài
       var scanned = 0;
       var added = 0;
       var cursor = 0;
@@ -255,7 +302,8 @@ class LibraryScanner extends ChangeNotifier {
       }
 
       if (toScan.isNotEmpty) {
-        final workers = math.min(4, toScan.length);
+        final maxWorkers = config.isDrive ? 8 : 4;
+        final workers = math.min(maxWorkers, toScan.length);
         await Future.wait(List.generate(workers, (_) => worker()));
         if (myRunId != _runId) return;
         flushBatch();

@@ -29,7 +29,9 @@ Tài liệu tham chiếu kiến trúc, quy ước kỹ thuật và quy trình ki
 | `lib/sources/` | `music_source.dart` (interface `MusicSource`), `smb_source.dart` (`Smb2Pool` qua `dart_smb2`), `gdrive_auth.dart` (OAuth 2.0 PKCE + `DriveClientCredentials` + `BuiltInPublicDrive`), `gdrive_source.dart` (Drive API v3 chế độ OAuth & `publicApiKey`), `source_manager.dart`. |
 | `lib/scanner/` | `tag_reader.dart` (partial-read ID3v1/v2, FLAC, Vorbis/Opus, MP4/M4A, WAV, DSF), `library_scanner.dart`. |
 | `lib/player/` | `stream_proxy.dart` (local HTTP Range server + disk cache), `offline_manager.dart`, `audio_handler.dart` (`AuroraAudioHandler`), `player_controller.dart` (`media_kit` + 10-band EQ + ReplayGain + `audio_service`). |
-| `lib/services/` | `secure_store.dart`, `artwork_cache.dart`, `settings_service.dart`, `lyrics_service.dart` (`.lrc` cạnh file + LRCLIB API). |
+| `lib/services/` | `secure_store.dart`, `artwork_cache.dart`, `settings_service.dart`, `lyrics_service.dart` (`.lrc` cạnh file + LRCLIB API), `catalog_service.dart` (nạp/đồng bộ `catalog.json.gz`). |
+| `tool/`, `.github/workflows/` | `tool/build_catalog.dart` (quét tăng dần xuất `catalog/catalog.json.gz`), `update_catalog.yml` (GitHub Actions chạy mỗi 6 giờ). |
+| `catalog/` | `catalog.json.gz` (danh mục bài hát dựng sẵn cho các kho Drive mặc định, nhúng asset + đồng bộ ETag). |
 | `lib/ui/` | `theme.dart` (Material 3 + dynamic color), `shell/app_shell.dart`, `player/` (`now_playing_screen`, `equalizer_sheet`, `lyrics_view`), `screens/` (`home`, `library`, `detail`, `search`, `sources`, `settings`, `smb_source_dialog`, `gdrive_source_dialog`), `widgets/`. |
 | `packaging/` | `windows/aurora_music.iss` (Inno Setup), `android/key.properties.example`, và các file cấu hình cục bộ được `.gitignore`: `gdrive_oauth.json`, `gdrive_public.json`. |
 | `test/` | `source_manager_test.dart`, `tag_reader_test.dart`, `utils_test.dart`. |
@@ -80,6 +82,11 @@ PowerShell 5.1 dùng dấu `;` kết hợp kiểm tra `$LASTEXITCODE` (không d�
   ```powershell
   flutter analyze; if ($LASTEXITCODE -eq 0) { flutter test }
   ```
+- **Cập nhật danh mục nhạc nhanh (`catalog/catalog.json.gz`):**
+  ```powershell
+  dart run tool/build_catalog.dart
+  ```
+  *(Trên GitHub Actions `.github/workflows/update_catalog.yml`, cấu hình secret `GDRIVE_PUBLIC_JSON` bằng nội dung `packaging/gdrive_public.json` để tự quét tăng dần mỗi 6 giờ).*
 - **Khởi tạo lại thư mục `windows/` & `android/` (khi đổi cấu hình gốc):**
   ```powershell
   .\setup.ps1

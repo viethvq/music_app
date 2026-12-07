@@ -7,6 +7,7 @@ import 'player/player_controller.dart';
 import 'player/stream_proxy.dart';
 import 'scanner/library_scanner.dart';
 import 'services/artwork_cache.dart';
+import 'services/catalog_service.dart';
 import 'services/lyrics_service.dart';
 import 'services/settings_service.dart';
 import 'sources/source_manager.dart';
@@ -20,6 +21,7 @@ class AppServices {
     required this.settings,
     required this.artwork,
     required this.sources,
+    required this.catalog,
     required this.scanner,
     required this.proxy,
     required this.offline,
@@ -32,6 +34,7 @@ class AppServices {
   final SettingsService settings;
   final ArtworkCache artwork;
   final SourceManager sources;
+  final CatalogService catalog;
   final LibraryScanner scanner;
   final StreamProxy proxy;
   final OfflineManager offline;

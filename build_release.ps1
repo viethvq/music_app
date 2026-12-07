@@ -63,6 +63,9 @@ if (Test-Path $pubPath) {
         $dartDefines += "--dart-define=GDRIVE_PUBLIC_SOURCES_B64=$b64"
         Write-Host "Da nap $($pubSources.Count) kho Google Drive cong khai mac dinh tu: gdrive_public.json" -ForegroundColor Cyan
     }
+    if ($pubJson.catalog_url) {
+        $dartDefines += "--dart-define=GDRIVE_CATALOG_URL=$($pubJson.catalog_url)"
+    }
 }
 
 if ($Target -eq 'all' -or $Target -eq 'windows') {

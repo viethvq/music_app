@@ -11,6 +11,7 @@
 - **Kết nối NAS SMB2/SMB3 (`dart_smb2` / `libsmb2`):** Hỗ trợ IP/hostname LAN, **domain public** (ví dụ `abc.name.vn`), cổng NAT tuỳ chỉnh, bắt buộc mã hoá SMB3 (`AES-GCM`/`AES-CCM`), tự động kết nối lại; không sử dụng SMBv1.
 - **Phát nhạc chất lượng cao (`media_kit` / `libmpv`):** Hỗ trợ `MP3`, `FLAC`, `M4A`, `MP4`, `AAC`, `ALAC`, `OGG`, `OGA`, `Opus`, `WAV`, `AIF`, `AIFF`, `WMA`, `APE`, `WV`, `DSF`, `DFF`, `MKA`, `WebM`; tua bài mượt qua proxy HTTP Range cục bộ và lưu cache tự động.
 - **Thư viện thông minh:** Đọc metadata từng phần (`TagReader` cho ID3v1/v2, FLAC, Vorbis/Opus, MP4/M4A, WAV, DSF — không tải cả file); tìm kiếm tiếng Việt không dấu; duyệt theo Album, Nghệ sĩ, Bài hát, Thể loại, Thư mục, Playlist (kéo thả sắp xếp), Yêu thích, Ngoại tuyến.
+- **Tải thư viện < 1 giây & tự động cập nhật:** Nhúng sẵn `catalog/catalog.json.gz` (chỉ ~35 KB cho ~450 bài) kèm đồng bộ ngầm qua `ETag`; người dùng mới mở app là có ngay toàn bộ thư viện mà không phải chờ quét Drive. Các kho người dùng tự thêm hỗ trợ duyệt thư mục song song + hiện bài hát nhanh trước khi đọc tag nền.
 - **Trải nghiệm phát nhạc:** Giao diện Material 3 thích ứng Desktop & Mobile, màu nhấn động theo ảnh bìa album, Equalizer 10-band + ReplayGain + tốc độ phát, lời bài hát đồng bộ (`.lrc` cạnh file / nhúng / LRCLIB), hẹn giờ tắt nhạc, điều khiển trên màn hình khoá & thông báo Android (`audio_service`).
 
 ---
@@ -38,7 +39,8 @@ PlayerController (media_kit + 10-band EQ + ReplayGain + audio_service)
 | `lib/sources/` | `music_source.dart`, `smb_source.dart` (`Smb2Pool`), `gdrive_auth.dart` (OAuth 2.0 PKCE + `BuiltInPublicDrive`), `gdrive_source.dart`, `source_manager.dart`. |
 | `lib/scanner/` | `tag_reader.dart` (partial-read metadata & ảnh bìa), `library_scanner.dart`. |
 | `lib/player/` | `stream_proxy.dart`, `offline_manager.dart`, `audio_handler.dart`, `player_controller.dart`. |
-| `lib/services/` | `secure_store.dart`, `artwork_cache.dart`, `settings_service.dart`, `lyrics_service.dart`. |
+| `lib/services/` | `secure_store.dart`, `artwork_cache.dart`, `settings_service.dart`, `lyrics_service.dart`, `catalog_service.dart`. |
+| `tool/`, `catalog/` | `tool/build_catalog.dart`, `.github/workflows/update_catalog.yml`, `catalog/catalog.json.gz` (danh mục dựng sẵn + GitHub Actions cập nhật tự động). |
 | `lib/ui/` | `theme.dart`, `shell/app_shell.dart`, `player/` (Now Playing, EQ, Lyrics), `screens/` (Home, Library, Detail, Search, Sources, Settings, SMB/GDrive dialogs), `widgets/`. |
 | `packaging/` | `windows/aurora_music.iss` (Inno Setup), `android/key.properties.example`, cùng cấu hình cục bộ được `.gitignore` (`gdrive_oauth.json`, `gdrive_public.json`). |
 | `test/` | `source_manager_test.dart`, `tag_reader_test.dart`, `utils_test.dart`. |
@@ -90,8 +92,16 @@ Phù hợp khi chia sẻ app cho người khác dùng chung các thư mục nh�
 
 | Tình huống cập nhật | Có cần build lại app không? |
 | --- | --- |
-| Upload thêm bài hát / album vào kho **đã có sẵn** trong app | **Không** — người dùng chỉ cần bấm **Quét lại** trong mục **Nguồn NAS / Drive**. |
-| Thêm **kho Drive mới**, đổi tên kho, đổi `folder_id` hoặc `api_key` | **Có** — cập nhật `packaging/gdrive_public.json` rồi chạy lại `.\build_release.ps1`. |
+| Upload thêm bài hát / album vào kho **đã có sẵn** trong app | **Không** — GitHub Actions tự cập nhật `catalog/catalog.json.gz` mỗi 6 giờ (hoặc bấm chạy tay trên GitHub), app người dùng tự đồng bộ khi mở app hoặc bấm **Quét lại**. |
+| Thêm **kho Drive mới**, đổi tên kho, đổi `folder_id` hoặc `api_key` | **Có** — cập nhật `packaging/gdrive_public.json` (và secret `GDRIVE_PUBLIC_JSON` trên GitHub) rồi chạy lại `.\build_release.ps1`. |
+
+### 2.1.1. Bật tự động cập nhật danh mục trên GitHub Actions (khuyên dùng)
+
+1. Trên GitHub repo -> **Settings -> Secrets and variables -> Actions -> New repository secret**.
+2. Tạo secret tên **`GDRIVE_PUBLIC_JSON`** với giá trị là toàn bộ nội dung file `packaging/gdrive_public.json` trên máy của bạn.
+3. Workflow `.github/workflows/update_catalog.yml` sẽ tự chạy định kỳ **6 giờ/lần** (hoặc vào tab **Actions -> Update Music Catalog -> Run workflow** để chạy ngay lập tức), chỉ quét metadata các bài mới thêm và tự cập nhật `catalog/catalog.json.gz`.
+
+*(Nếu muốn chạy thủ công tại máy tính: `dart run tool/build_catalog.dart`).*
 
 ### 2.2. Thêm kho Google Drive trực tiếp trong ứng dụng (Link/Folder ID + API Key)
 

@@ -270,6 +270,9 @@ class BuiltInPublicDriveEntry {
 class BuiltInPublicDrive {
   static const sourceIdPrefix = 'builtin_gdrive_public';
   static const _sourcesB64 = String.fromEnvironment('GDRIVE_PUBLIC_SOURCES_B64');
+  static const _catalogUrlEnv = String.fromEnvironment('GDRIVE_CATALOG_URL');
+  static const defaultCatalogUrl =
+      'https://raw.githubusercontent.com/viethvq/music_app/main/catalog/catalog.json.gz';
   static const _legacyApiKey = String.fromEnvironment('GDRIVE_PUBLIC_API_KEY');
   static const _legacyFolderId =
       String.fromEnvironment('GDRIVE_PUBLIC_FOLDER_ID');
@@ -283,6 +286,12 @@ class BuiltInPublicDrive {
 
   static String get defaultApiKey =>
       entries.isEmpty ? '' : entries.first.apiKey;
+
+  static String get catalogUrl {
+    final custom = _catalogUrlEnv.trim();
+    if (custom.isNotEmpty) return custom;
+    return isConfigured ? defaultCatalogUrl : '';
+  }
 
   static BuiltInPublicDriveEntry? byId(String id) {
     for (final e in entries) {

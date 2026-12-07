@@ -313,7 +313,13 @@ class _SourceCard extends StatelessWidget {
                   label: const Text('Quét lại'),
                   onPressed: services.scanner.isScanning
                       ? null
-                      : () => services.scanner.scanSource(config),
+                      : () async {
+                          if (config.isBuiltInPublicDrive) {
+                            await services.catalog
+                                .syncFromUrl([config], force: true);
+                          }
+                          await services.scanner.scanSource(config);
+                        },
                 ),
                 if (!config.isBuiltInPublicDrive) ...[
                   OutlinedButton.icon(

@@ -149,8 +149,10 @@ class LibraryRepository extends ChangeNotifier {
         disc_no=excluded.disc_no, duration_ms=excluded.duration_ms,
         codec=excluded.codec, bitrate=excluded.bitrate,
         sample_rate=excluded.sample_rate, bits=excluded.bits,
-        cover_key=excluded.cover_key, lyrics=excluded.lyrics,
-        track_gain=excluded.track_gain, search=excluded.search
+        cover_key=COALESCE(excluded.cover_key, tracks.cover_key),
+        lyrics=COALESCE(excluded.lyrics, tracks.lyrics),
+        track_gain=COALESCE(excluded.track_gain, tracks.track_gain),
+        search=excluded.search
     ''', [
       t.sourceId, t.ref, t.parentRef, t.folder, t.fileName, t.size, t.mtime,
       t.title, t.artist, t.album, t.albumArtist, t.albumKey, t.genre, t.year,

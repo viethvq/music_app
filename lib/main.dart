@@ -15,6 +15,7 @@ import 'player/player_controller.dart';
 import 'player/stream_proxy.dart';
 import 'scanner/library_scanner.dart';
 import 'services/artwork_cache.dart';
+import 'services/catalog_service.dart';
 import 'services/lyrics_service.dart';
 import 'services/settings_service.dart';
 import 'sources/source_manager.dart';
@@ -35,6 +36,7 @@ Future<void> main() async {
 
   final sources = SourceManager(repo);
   final builtInDrives = await sources.ensureBuiltInPublicDrives();
+  final catalog = CatalogService(repo, sources, supportDir);
   final scanner = LibraryScanner(repo, sources, artwork);
   final proxy = StreamProxy(
     repo,
@@ -59,6 +61,7 @@ Future<void> main() async {
     settings: settings,
     artwork: artwork,
     sources: sources,
+    catalog: catalog,
     scanner: scanner,
     proxy: proxy,
     offline: offline,
@@ -66,19 +69,26 @@ Future<void> main() async {
     player: player,
   );
 
-  if (settings.autoScanOnStart && sources.configs.isNotEmpty) {
-    unawaited(scanner.scanAll());
-  } else {
-    final pendingBuiltIns =
-        builtInDrives.where((c) => c.lastScan == null).toList();
-    if (pendingBuiltIns.isNotEmpty) {
-      unawaited(() async {
-        for (final c in pendingBuiltIns) {
-          await scanner.scanSource(c);
-        }
-      }());
-    }
+  final uninitializedBuiltIns =
+      builtInDrives.where((c) => c.lastScan == null).toList();
+  if (uninitializedBuiltIns.isNotEmpty) {
+    await catalog.importBundledAsset(uninitializedBuiltIns);
   }
+
+  unawaited(() async {
+    final synced = builtInDrives.isNotEmpty
+        ? await catalog.syncFromUrl(builtInDrives)
+        : false;
+    if (settings.autoScanOnStart && sources.configs.isNotEmpty) {
+      await scanner.scanAll();
+    } else if (!synced) {
+      final pendingBuiltIns =
+          builtInDrives.where((c) => c.lastScan == null).toList();
+      for (final c in pendingBuiltIns) {
+        await scanner.scanSource(c);
+      }
+    }
+  }());
 
   runApp(AuroraApp(services: services));
 }
