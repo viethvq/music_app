@@ -293,6 +293,12 @@ class BuiltInPublicDrive {
     return isConfigured ? defaultCatalogUrl : '';
   }
 
+  static String get coversBaseUrl {
+    final url = catalogUrl;
+    if (url.isEmpty) return '';
+    return Uri.parse(url).resolve('covers/').toString();
+  }
+
   static BuiltInPublicDriveEntry? byId(String id) {
     for (final e in entries) {
       if (e.id == id) return e;

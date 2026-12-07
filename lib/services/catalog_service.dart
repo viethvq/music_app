@@ -64,6 +64,9 @@ class CatalogService {
           bitrate: (m['br'] as num?)?.toInt() ?? 0,
           sampleRate: (m['sr'] as num?)?.toInt() ?? 0,
           bits: (m['bi'] as num?)?.toInt() ?? 0,
+          coverKey: ((m['ck'] as String?) ?? '').isEmpty
+              ? null
+              : m['ck'] as String,
           trackGain: (m['tg'] as num?)?.toDouble(),
         ));
       }
@@ -100,12 +103,13 @@ class CatalogService {
             if (t.bitrate > 0) 'br': t.bitrate,
             if (t.sampleRate > 0) 'sr': t.sampleRate,
             if (t.bits > 0) 'bi': t.bits,
+            if (t.coverKey != null && t.coverKey!.isNotEmpty) 'ck': t.coverKey,
             if (t.trackGain != null) 'tg': t.trackGain,
           },
       ];
     }
     final jsonStr = jsonEncode({
-      'version': 1,
+      'version': 2,
       'generatedAt': (generatedAt ?? DateTime.now()).toUtc().toIso8601String(),
       'sources': sourcesMap,
     });
@@ -132,7 +136,8 @@ class CatalogService {
           if (old == null ||
               old.size != tw.size ||
               old.mtime != tw.mtime ||
-              old.mtime == 0) {
+              old.mtime == 0 ||
+              (tw.coverKey != null && old.coverKey != tw.coverKey)) {
             _repo.upsertTrack(tw);
           }
         }

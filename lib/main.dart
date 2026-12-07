@@ -18,6 +18,7 @@ import 'services/artwork_cache.dart';
 import 'services/catalog_service.dart';
 import 'services/lyrics_service.dart';
 import 'services/settings_service.dart';
+import 'sources/gdrive_auth.dart';
 import 'sources/source_manager.dart';
 
 Future<void> main() async {
@@ -31,7 +32,10 @@ Future<void> main() async {
   final db = await AppDatabase.open(supportDir);
   final repo = LibraryRepository(db);
   final settings = await SettingsService.load(supportDir);
-  final artwork = ArtworkCache(Directory(p.join(cacheDir.path, 'artwork')));
+  final artwork = ArtworkCache(
+    Directory(p.join(cacheDir.path, 'artwork')),
+    remoteBaseUrl: BuiltInPublicDrive.coversBaseUrl,
+  );
   await artwork.ensureReady();
 
   final sources = SourceManager(repo);

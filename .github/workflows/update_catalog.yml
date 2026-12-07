@@ -36,10 +36,10 @@ jobs:
 
       - name: Commit and push updated catalog
         run: |
-          if [ -n "$(git status --porcelain catalog/catalog.json.gz)" ]; then
+          if [ -n "$(git status --porcelain catalog/)" ]; then
             git config user.name "github-actions[bot]"
             git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-            git add catalog/catalog.json.gz
+            git add catalog/
             git commit -m "chore: update music catalog [skip ci]"
             git push
           else

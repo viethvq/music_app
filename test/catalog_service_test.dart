@@ -26,6 +26,7 @@ void main() {
       bitrate: 812,
       sampleRate: 44100,
       bits: 16,
+      coverKey: '0123456789abcdef0123456789abcdef01234567',
       trackGain: -3.25,
     );
 
@@ -56,6 +57,7 @@ void main() {
     expect(got.bitrate, 812);
     expect(got.sampleRate, 44100);
     expect(got.bits, 16);
+    expect(got.coverKey, '0123456789abcdef0123456789abcdef01234567');
     expect(got.trackGain, -3.25);
   });
 }

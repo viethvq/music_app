@@ -4,13 +4,22 @@ import 'dart:io';
 import 'dart:math' as math;
 import 'dart:typed_data';
 
+import 'package:crypto/crypto.dart';
 import 'package:http/http.dart' as http;
 import 'package:music_app/core/utils.dart';
 import 'package:music_app/scanner/tag_reader.dart';
+import 'package:path/path.dart' as p;
 
 const _driveApi = 'https://www.googleapis.com/drive/v3';
 const _folderMime = 'application/vnd.google-apps.folder';
 const _shortcutMime = 'application/vnd.google-apps.shortcut';
+
+const _coverNames = {
+  'cover.jpg', 'cover.jpeg', 'cover.png', 'cover.webp',
+  'folder.jpg', 'folder.jpeg', 'folder.png', 'folder.webp',
+  'front.jpg', 'front.jpeg', 'front.png',
+  'album.jpg', 'album.jpeg', 'album.png',
+};
 
 class _SourceSpec {
   _SourceSpec({
@@ -42,15 +51,24 @@ class _DriveFileJob {
   final int mtime;
 }
 
+class _DriveTreeResult {
+  _DriveTreeResult(this.jobs, this.folderCovers);
+  final List<_DriveFileJob> jobs;
+  final Map<String, String> folderCovers; // parentRef -> coverFileId
+}
+
 Future<void> main(List<String> args) async {
   var configPath = 'packaging/gdrive_public.json';
   var outPath = 'catalog/catalog.json.gz';
+  String? coversDirArg;
 
   for (var i = 0; i < args.length; i++) {
     if (args[i] == '--config' && i + 1 < args.length) {
       configPath = args[++i];
     } else if (args[i] == '--out' && i + 1 < args.length) {
       outPath = args[++i];
+    } else if (args[i] == '--covers-dir' && i + 1 < args.length) {
+      coversDirArg = args[++i];
     }
   }
 
@@ -62,8 +80,13 @@ Future<void> main(List<String> args) async {
   }
 
   final outFile = File(outPath);
+  final coversDir = Directory(
+      coversDirArg ?? p.join(outFile.parent.path, 'covers'));
+  await coversDir.create(recursive: true);
+
   final prevBySource = <String, Map<String, Map<String, dynamic>>>{};
   Map<String, dynamic>? prevRootSources;
+  var prevVersion = 1;
 
   if (await outFile.exists()) {
     try {
@@ -71,6 +94,7 @@ Future<void> main(List<String> args) async {
       final decoded = jsonDecode(raw);
       if (decoded is Map<String, dynamic> &&
           decoded['sources'] is Map<String, dynamic>) {
+        prevVersion = (decoded['version'] as num?)?.toInt() ?? 1;
         final sMap = decoded['sources'] as Map<String, dynamic>;
         prevRootSources = sMap;
         for (final entry in sMap.entries) {
@@ -97,19 +121,40 @@ Future<void> main(List<String> args) async {
   var totalTracks = 0;
   var totalReused = 0;
   var totalScanned = 0;
+  var newCoversSaved = 0;
+
+  Future<String?> saveCover(Uint8List? bytes) async {
+    if (bytes == null || bytes.isEmpty || bytes.length > 5 * 1024 * 1024) {
+      return null;
+    }
+    final key = sha1.convert(bytes).toString();
+    final f = File(p.join(coversDir.path, '$key.img'));
+    if (!await f.exists()) {
+      await f.writeAsBytes(bytes, flush: false);
+      newCoversSaved++;
+    }
+    return key;
+  }
 
   try {
     for (final spec in specs) {
       stdout.writeln('Đang duyệt kho ${spec.id} (${spec.name})...');
-      final jobs = await _listAllAudio(client, spec.folderId, spec.apiKey);
+      final tree = await _scanDriveTree(client, spec.folderId, spec.apiKey);
       final cached = prevBySource[spec.id] ?? const {};
 
       final records = <Map<String, dynamic>>[];
       final toRead = <_DriveFileJob>[];
 
-      for (final job in jobs) {
+      for (final job in tree.jobs) {
         final old = cached[job.ref];
+        final oldCk = (old?['ck'] as String?) ?? '';
+        final hasCoverFile = oldCk.isEmpty ||
+            File(p.join(coversDir.path, '$oldCk.img')).existsSync();
+        final cacheValidForVersion = prevVersion >= 2 || oldCk.isNotEmpty;
+
         if (old != null &&
+            cacheValidForVersion &&
+            hasCoverFile &&
             (old['s'] as num?)?.toInt() == job.size &&
             (old['m'] as num?)?.toInt() == job.mtime &&
             (old['m'] as num?)?.toInt() != 0) {
@@ -130,7 +175,7 @@ Future<void> main(List<String> args) async {
 
       if (toRead.isNotEmpty) {
         stdout.writeln(
-            '  Đọc tag ${toRead.length} bài mới/thay đổi (tái sử dụng ${records.length} bài)...');
+            '  Đọc tag & ảnh bìa ${toRead.length} bài mới/thay đổi (tái sử dụng ${records.length} bài)...');
         var cursor = 0;
         final workers = math.min(8, toRead.length);
         Future<void> worker() async {
@@ -138,7 +183,8 @@ Future<void> main(List<String> args) async {
             final idx = cursor++;
             if (idx >= toRead.length) return;
             final job = toRead[idx];
-            final rec = await _readTrackRecord(client, spec.apiKey, job);
+            final rec = await _readTrackRecord(
+                client, spec.apiKey, job, saveCover);
             records.add(rec);
             totalScanned++;
           }
@@ -147,6 +193,36 @@ Future<void> main(List<String> args) async {
         await Future.wait(List.generate(workers, (_) => worker()));
       } else {
         stdout.writeln('  Không có bài mới (tái sử dụng ${records.length} bài).');
+      }
+
+      // Gán ảnh bìa thư mục (cover.jpg/folder.jpg) cho các bài chưa có ảnh nhúng
+      if (tree.folderCovers.isNotEmpty) {
+        final needFolderCover = <String>{};
+        for (final rec in records) {
+          final ck = (rec['ck'] as String?) ?? '';
+          final parent = (rec['p'] as String?) ?? '';
+          if (ck.isEmpty && tree.folderCovers.containsKey(parent)) {
+            needFolderCover.add(parent);
+          }
+        }
+        final folderKeyMap = <String, String>{};
+        for (final parentRef in needFolderCover) {
+          try {
+            final coverFileId = tree.folderCovers[parentRef]!;
+            final bytes = await _readRange(
+                client, coverFileId, spec.apiKey, 0, 5 * 1024 * 1024);
+            final key = await saveCover(bytes);
+            if (key != null) folderKeyMap[parentRef] = key;
+          } catch (_) {}
+        }
+        if (folderKeyMap.isNotEmpty) {
+          for (final rec in records) {
+            if (((rec['ck'] as String?) ?? '').isEmpty) {
+              final k = folderKeyMap[rec['p']];
+              if (k != null) rec['ck'] = k;
+            }
+          }
+        }
       }
 
       records.sort((a, b) {
@@ -168,15 +244,39 @@ Future<void> main(List<String> args) async {
     client.close();
   }
 
-  if (prevRootSources != null &&
+  // Dọn ảnh bìa không còn được tham chiếu bởi bất kỳ bài nào
+  final usedKeys = <String>{};
+  for (final list in newSources.values) {
+    for (final rec in list) {
+      final ck = (rec['ck'] as String?) ?? '';
+      if (ck.isNotEmpty) usedKeys.add(ck);
+    }
+  }
+  var removedCovers = 0;
+  await for (final entity in coversDir.list(followLinks: false)) {
+    if (entity is File && entity.path.endsWith('.img')) {
+      final name = p.basenameWithoutExtension(entity.path);
+      if (!usedKeys.contains(name)) {
+        try {
+          await entity.delete();
+          removedCovers++;
+        } catch (_) {}
+      }
+    }
+  }
+
+  if (prevVersion == 2 &&
+      newCoversSaved == 0 &&
+      removedCovers == 0 &&
+      prevRootSources != null &&
       jsonEncode(prevRootSources) == jsonEncode(newSources)) {
     stdout.writeln(
-        'Catalog unchanged ($totalTracks tracks across ${specs.length} sources).');
+        'Catalog unchanged ($totalTracks tracks, ${usedKeys.length} covers).');
     return;
   }
 
   final payload = jsonEncode({
-    'version': 1,
+    'version': 2,
     'generatedAt': DateTime.now().toUtc().toIso8601String(),
     'sources': newSources,
   });
@@ -187,7 +287,7 @@ Future<void> main(List<String> args) async {
   await outFile.writeAsBytes(gz, flush: true);
   final kb = (gz.length / 1024).toStringAsFixed(1);
   stdout.writeln(
-      'Đã ghi $outPath ($kb KB): $totalTracks bài ($totalReused tái sử dụng, $totalScanned quét mới).');
+      'Đã ghi $outPath ($kb KB): $totalTracks bài ($totalReused tái sử dụng, $totalScanned quét mới), ${usedKeys.length} ảnh bìa (+$newCoversSaved mới, -$removedCovers dọn bỏ).');
 }
 
 List<_SourceSpec> _loadSpecs(String configPath) {
@@ -232,13 +332,13 @@ List<_SourceSpec> _loadSpecs(String configPath) {
   return specs;
 }
 
-Future<List<_DriveFileJob>> _listAllAudio(
+Future<_DriveTreeResult> _scanDriveTree(
     http.Client client, String rootFolderId, String apiKey) async {
   final queue = Queue<(String ref, String display)>()..add((rootFolderId, ''));
   final visited = <String>{};
   final jobs = <_DriveFileJob>[];
+  final folderCovers = <String, String>{};
   var inFlight = 0;
-  final done = <void>[];
 
   Future<void> worker() async {
     while (true) {
@@ -280,6 +380,11 @@ Future<List<_DriveFileJob>> _listAllAudio(
               size: size,
               mtime: mtime,
             ));
+          } else if (_coverNames.contains(name.toLowerCase())) {
+            final size = int.tryParse(f['size']?.toString() ?? '') ?? 0;
+            if (size > 0 && size <= 5 * 1024 * 1024) {
+              folderCovers.putIfAbsent(dirRef, () => id);
+            }
           }
         }
       } catch (e) {
@@ -291,9 +396,8 @@ Future<List<_DriveFileJob>> _listAllAudio(
     }
   }
 
-  done.length = 0;
   await Future.wait(List.generate(6, (_) => worker()));
-  return jobs;
+  return _DriveTreeResult(jobs, folderCovers);
 }
 
 Future<List<Map<String, dynamic>>> _listFolder(
@@ -339,7 +443,11 @@ Future<http.Response> _getWithRetry(http.Client client, Uri uri,
 }
 
 Future<Map<String, dynamic>> _readTrackRecord(
-    http.Client client, String apiKey, _DriveFileJob job) async {
+  http.Client client,
+  String apiKey,
+  _DriveFileJob job,
+  Future<String?> Function(Uint8List?) saveCover,
+) async {
   final dot = job.fileName.lastIndexOf('.');
   final ext = dot >= 0 ? job.fileName.substring(dot + 1).toLowerCase() : '';
   final fallback = _parseFilename(job.fileName, job.folderDisplay);
@@ -357,6 +465,7 @@ Future<Map<String, dynamic>> _readTrackRecord(
   var bitrate = 0;
   var sampleRate = 0;
   var bits = 0;
+  String? coverKey;
   double? trackGain;
 
   try {
@@ -378,6 +487,7 @@ Future<Map<String, dynamic>> _readTrackRecord(
     bitrate = tag.bitrate;
     sampleRate = tag.sampleRate;
     bits = tag.bitsPerSample;
+    coverKey = await saveCover(tag.picture);
     trackGain = tag.trackGain;
   } catch (_) {
     // Dùng metadata suy ra từ tên file/thư mục nếu đọc tag lỗi
@@ -403,6 +513,7 @@ Future<Map<String, dynamic>> _readTrackRecord(
     if (bitrate > 0) 'br': bitrate,
     if (sampleRate > 0) 'sr': sampleRate,
     if (bits > 0) 'bi': bits,
+    if (coverKey != null && coverKey.isNotEmpty) 'ck': coverKey,
     if (trackGain != null) 'tg': trackGain,
   };
 }

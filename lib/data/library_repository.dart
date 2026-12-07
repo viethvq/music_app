@@ -59,8 +59,9 @@ class TrackWrite {
 }
 
 class ExistingTrack {
-  ExistingTrack(this.id, this.size, this.mtime);
+  ExistingTrack(this.id, this.size, this.mtime, [this.coverKey]);
   final int id, size, mtime;
+  final String? coverKey;
 }
 
 class LibraryRepository extends ChangeNotifier {
@@ -111,12 +112,16 @@ class LibraryRepository extends ChangeNotifier {
   // ------------------------------------------------------------ scanning
   Map<String, ExistingTrack> existingTracks(String sourceId) {
     final rs = _db.select(
-        'SELECT id, ref, size, mtime FROM tracks WHERE source_id=?',
+        'SELECT id, ref, size, mtime, cover_key FROM tracks WHERE source_id=?',
         [sourceId]);
     return {
       for (final r in rs)
         r['ref'] as String: ExistingTrack(
-            r['id'] as int, r['size'] as int, r['mtime'] as int),
+          r['id'] as int,
+          r['size'] as int,
+          r['mtime'] as int,
+          r['cover_key'] as String?,
+        ),
     };
   }
 

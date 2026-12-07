@@ -293,11 +293,21 @@ class PlayerController extends ChangeNotifier {
   Future<void> _updateAccentColor(String? coverKey) async {
     if (coverKey == _accentKey) return;
     _accentKey = coverKey;
-    final file = _artwork.fileOf(coverKey);
+    var file = _artwork.fileOf(coverKey);
+    var fetchedRemote = false;
     if (file == null) {
-      _accentColor = null;
-      notifyListeners();
+      file = await _artwork.ensure(coverKey);
+      fetchedRemote = file != null;
+    }
+    if (file == null) {
+      if (_accentKey == coverKey) {
+        _accentColor = null;
+        notifyListeners();
+      }
       return;
+    }
+    if (fetchedRemote && _accentKey == coverKey) {
+      _syncMediaSession();
     }
     try {
       final scheme = await ColorScheme.fromImageProvider(

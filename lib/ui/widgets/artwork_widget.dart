@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -24,8 +25,23 @@ class ArtworkWidget extends StatelessWidget {
   Widget build(BuildContext context) {
     final cache = AppScope.of(context).artwork;
     final file = cache.fileOf(coverKey);
-    final scheme = Theme.of(context).colorScheme;
+    if (file == null && cache.canFetchRemote(coverKey)) {
+      return ListenableBuilder(
+        listenable: cache,
+        builder: (context, _) {
+          final loaded = cache.fileOf(coverKey);
+          if (loaded == null && cache.canFetchRemote(coverKey)) {
+            unawaited(cache.ensure(coverKey));
+          }
+          return _framed(context, loaded);
+        },
+      );
+    }
+    return _framed(context, file);
+  }
 
+  Widget _framed(BuildContext context, File? file) {
+    final scheme = Theme.of(context).colorScheme;
     return ClipRRect(
       borderRadius: BorderRadius.circular(radius),
       child: SizedBox(
