@@ -1,0 +1,516 @@
+import 'dart:async';
+import 'dart:io';
+import 'dart:math';
+
+import 'package:audio_service/audio_service.dart';
+import 'package:flutter/material.dart';
+import 'package:media_kit/media_kit.dart' hide Track;
+
+import '../data/library_repository.dart';
+import '../data/models.dart';
+import '../services/artwork_cache.dart';
+import '../services/settings_service.dart';
+import 'audio_handler.dart';
+import 'stream_proxy.dart';
+
+enum PlayRepeatMode { off, all, one }
+
+/// Bộ điều khiển phát nhạc trung tâm: hàng đợi, phát qua libmpv + proxy cục bộ,
+/// EQ 10-band, ReplayGain, tốc độ phát, màu động, hẹn giờ tắt & Android notification.
+class PlayerController extends ChangeNotifier {
+  PlayerController(
+    this._repo,
+    this._proxy,
+    this._artwork,
+    this._settings,
+  );
+
+  final LibraryRepository _repo;
+  final StreamProxy _proxy;
+  final ArtworkCache _artwork;
+  final SettingsService _settings;
+
+  late final Player _player;
+  AuroraAudioHandler? _audioHandler;
+  final List<StreamSubscription<dynamic>> _subs = [];
+
+  List<Track> _originalQueue = [];
+  List<Track> _queue = [];
+  int _index = -1;
+  bool _shuffle = false;
+  PlayRepeatMode _repeat = PlayRepeatMode.off;
+
+  Duration _position = Duration.zero;
+  Duration _duration = Duration.zero;
+  bool _playing = false;
+  bool _buffering = false;
+  String? _error;
+  bool _muted = false;
+  Color? _accentColor;
+  String? _accentKey;
+
+  bool _recordedPlayForCurrent = false;
+  bool _loadingTrack = false;
+
+  Timer? _sleepTimer;
+  Duration? _sleepRemaining;
+
+  List<Track> get queue => List.unmodifiable(_queue);
+  int get currentIndex => _index;
+  Track? get currentTrack =>
+      (_index >= 0 && _index < _queue.length) ? _queue[_index] : null;
+  bool get hasTrack => currentTrack != null;
+  bool get shuffle => _shuffle;
+  PlayRepeatMode get repeat => _repeat;
+  Duration get position => _position;
+  Duration get duration =>
+      _duration > Duration.zero ? _duration : (currentTrack?.duration ?? Duration.zero);
+  bool get isPlaying => _playing;
+  bool get isBuffering => _buffering;
+  String? get error => _error;
+  bool get isMuted => _muted;
+  double get volume => _settings.volume;
+  double get speed => _settings.playbackSpeed;
+  Color? get accentColor => _accentColor;
+  Duration? get sleepRemaining => _sleepRemaining;
+
+  Future<void> init() async {
+    _player = Player(
+      configuration: const PlayerConfiguration(
+        bufferSize: 32 * 1024 * 1024,
+        title: 'ViệtHVQ Music',
+      ),
+    );
+
+    await _player.setVolume(_settings.volume * 100);
+    await _player.setRate(_settings.playbackSpeed);
+
+    _subs.add(_player.stream.playing.listen((v) {
+      _playing = v;
+      _syncMediaSession();
+      notifyListeners();
+    }));
+
+    _subs.add(_player.stream.position.listen((p) {
+      _position = p;
+      _checkRecordPlay(p);
+      notifyListeners();
+    }));
+
+    _subs.add(_player.stream.duration.listen((d) {
+      if (d > Duration.zero) {
+        _duration = d;
+        _syncMediaSession();
+        notifyListeners();
+      }
+    }));
+
+    _subs.add(_player.stream.buffering.listen((b) {
+      _buffering = b;
+      _syncMediaSession();
+      notifyListeners();
+    }));
+
+    _subs.add(_player.stream.completed.listen((done) {
+      if (done && !_loadingTrack) {
+        unawaited(_onTrackCompleted());
+      }
+    }));
+
+    _subs.add(_player.stream.error.listen((msg) {
+      if (msg.trim().isNotEmpty) {
+        _error = msg;
+        notifyListeners();
+      }
+    }));
+
+    if (Platform.isAndroid) {
+      try {
+        _audioHandler = await AudioService.init(
+          builder: () {
+            final handler = AuroraAudioHandler();
+            handler.onPlay = play;
+            handler.onPause = pause;
+            handler.onNext = () => next();
+            handler.onPrevious = previous;
+            handler.onSeek = seek;
+            handler.onStop = stop;
+            return handler;
+          },
+          config: const AudioServiceConfig(
+            androidNotificationChannelId: 'com.auroramusic.channel.audio',
+            androidNotificationChannelName: 'ViệtHVQ Music',
+            androidNotificationOngoing: false,
+            androidStopForegroundOnPause: true,
+          ),
+        );
+      } catch (_) {}
+    }
+
+    await applyAudioFilters();
+  }
+
+  void _checkRecordPlay(Duration p) {
+    final t = currentTrack;
+    if (t == null || _recordedPlayForCurrent) return;
+    final dur = duration;
+    final threshold =
+        dur > Duration.zero && dur.inSeconds < 30 ? dur.inSeconds ~/ 2 : 15;
+    if (p.inSeconds >= max(3, threshold)) {
+      _recordedPlayForCurrent = true;
+      _repo.recordPlay(t.id);
+    }
+  }
+
+  Future<void> _onTrackCompleted() async {
+    if (_repeat == PlayRepeatMode.one && currentTrack != null) {
+      await seek(Duration.zero);
+      await play();
+      return;
+    }
+    await next(auto: true);
+  }
+
+  // ------------------------------------------------------------ queue & play
+  Future<void> playTracks(
+    List<Track> tracks, {
+    int initialIndex = 0,
+    bool? forceShuffle,
+  }) async {
+    if (tracks.isEmpty) return;
+    _originalQueue = List<Track>.from(tracks);
+    if (forceShuffle != null) _shuffle = forceShuffle;
+
+    final startTrack =
+        tracks[initialIndex.clamp(0, tracks.length - 1)];
+
+    if (_shuffle) {
+      final rest = List<Track>.from(_originalQueue)..remove(startTrack);
+      rest.shuffle();
+      _queue = [startTrack, ...rest];
+      _index = 0;
+    } else {
+      _queue = List<Track>.from(_originalQueue);
+      _index = initialIndex.clamp(0, _queue.length - 1);
+    }
+
+    await _loadCurrent(autoPlay: true);
+  }
+
+  void playNext(Track track) {
+    if (_queue.isEmpty) {
+      unawaited(playTracks([track]));
+      return;
+    }
+    final insertAt = (_index + 1).clamp(0, _queue.length);
+    _queue.insert(insertAt, track);
+    _originalQueue.add(track);
+    notifyListeners();
+  }
+
+  void addToQueue(List<Track> tracks) {
+    if (tracks.isEmpty) return;
+    if (_queue.isEmpty) {
+      unawaited(playTracks(tracks));
+      return;
+    }
+    _queue.addAll(tracks);
+    _originalQueue.addAll(tracks);
+    notifyListeners();
+  }
+
+  void removeFromQueue(int index) {
+    if (index < 0 || index >= _queue.length) return;
+    final removed = _queue.removeAt(index);
+    _originalQueue.remove(removed);
+
+    if (_queue.isEmpty) {
+      _index = -1;
+      unawaited(stop());
+      return;
+    }
+    if (index < _index) {
+      _index--;
+    } else if (index == _index) {
+      if (_index >= _queue.length) _index = _queue.length - 1;
+      unawaited(_loadCurrent(autoPlay: _playing));
+    }
+    notifyListeners();
+  }
+
+  void reorderQueue(int oldIndex, int newIndex) {
+    if (oldIndex < 0 || oldIndex >= _queue.length) return;
+    if (newIndex < 0 || newIndex >= _queue.length) return;
+
+    final current = currentTrack;
+    final item = _queue.removeAt(oldIndex);
+    _queue.insert(newIndex, item);
+    if (current != null) {
+      _index = _queue.indexOf(current);
+    }
+    notifyListeners();
+  }
+
+  Future<void> jumpTo(int index) async {
+    if (index < 0 || index >= _queue.length) return;
+    _index = index;
+    await _loadCurrent(autoPlay: true);
+  }
+
+  Future<void> clearQueue() async {
+    _queue.clear();
+    _originalQueue.clear();
+    _index = -1;
+    await stop();
+  }
+
+  Future<void> _loadCurrent({required bool autoPlay}) async {
+    final track = currentTrack;
+    if (track == null) return;
+    _loadingTrack = true;
+    _error = null;
+    _position = Duration.zero;
+    _duration = track.duration;
+    _recordedPlayForCurrent = false;
+    notifyListeners();
+
+    unawaited(_updateAccentColor(track.coverKey));
+
+    try {
+      await applyAudioFilters();
+      final url = _proxy.urlFor(track).toString();
+      await _player.open(Media(url), play: autoPlay);
+      await _player.setRate(_settings.playbackSpeed);
+      _syncMediaSession();
+    } catch (e) {
+      _error = 'Không phát được bài hát: $e';
+      notifyListeners();
+    } finally {
+      _loadingTrack = false;
+    }
+  }
+
+  Future<void> _updateAccentColor(String? coverKey) async {
+    if (coverKey == _accentKey) return;
+    _accentKey = coverKey;
+    final file = _artwork.fileOf(coverKey);
+    if (file == null) {
+      _accentColor = null;
+      notifyListeners();
+      return;
+    }
+    try {
+      final scheme = await ColorScheme.fromImageProvider(
+        provider: ResizeImage(FileImage(file), width: 96, height: 96),
+        brightness: Brightness.dark,
+      );
+      if (_accentKey == coverKey) {
+        _accentColor = scheme.primary;
+        notifyListeners();
+      }
+    } catch (_) {}
+  }
+
+  // ------------------------------------------------------------ transport
+  Future<void> togglePlayPause() => _playing ? pause() : play();
+
+  Future<void> play() async {
+    if (currentTrack == null && _queue.isNotEmpty) {
+      _index = 0;
+      await _loadCurrent(autoPlay: true);
+      return;
+    }
+    await _player.play();
+  }
+
+  Future<void> pause() => _player.pause();
+
+  Future<void> stop() async {
+    await _player.stop();
+    _playing = false;
+    _position = Duration.zero;
+    _syncMediaSession();
+    notifyListeners();
+  }
+
+  Future<void> next({bool auto = false}) async {
+    if (_queue.isEmpty) return;
+    if (_index + 1 < _queue.length) {
+      _index++;
+      await _loadCurrent(autoPlay: true);
+    } else if (_repeat == PlayRepeatMode.all) {
+      _index = 0;
+      await _loadCurrent(autoPlay: true);
+    } else if (auto) {
+      await _player.pause();
+      await _player.seek(Duration.zero);
+      _position = Duration.zero;
+      notifyListeners();
+    }
+  }
+
+  Future<void> previous() async {
+    if (_queue.isEmpty) return;
+    if (_position.inSeconds > 3) {
+      await seek(Duration.zero);
+      return;
+    }
+    if (_index - 1 >= 0) {
+      _index--;
+      await _loadCurrent(autoPlay: true);
+    } else if (_repeat == PlayRepeatMode.all) {
+      _index = _queue.length - 1;
+      await _loadCurrent(autoPlay: true);
+    } else {
+      await seek(Duration.zero);
+    }
+  }
+
+  Future<void> seek(Duration pos) async {
+    _position = pos;
+    notifyListeners();
+    await _player.seek(pos);
+    _syncMediaSession();
+  }
+
+  // ------------------------------------------------------------ options & DSP
+  Future<void> setVolume(double v) async {
+    final clamped = v.clamp(0.0, 1.0);
+    _muted = clamped == 0;
+    _settings.setVolume(clamped);
+    await _player.setVolume(clamped * 100);
+    notifyListeners();
+  }
+
+  Future<void> toggleMute() async {
+    _muted = !_muted;
+    await _player.setVolume(_muted ? 0 : _settings.volume * 100);
+    notifyListeners();
+  }
+
+  void toggleShuffle() {
+    _shuffle = !_shuffle;
+    final cur = currentTrack;
+    if (_queue.isNotEmpty) {
+      if (_shuffle) {
+        final rest = List<Track>.from(_originalQueue);
+        if (cur != null) rest.remove(cur);
+        rest.shuffle();
+        _queue = cur != null ? [cur, ...rest] : rest;
+        _index = cur != null ? 0 : -1;
+      } else {
+        _queue = List<Track>.from(_originalQueue);
+        _index = cur != null ? _queue.indexOf(cur) : -1;
+      }
+    }
+    notifyListeners();
+  }
+
+  void cycleRepeat() {
+    _repeat = switch (_repeat) {
+      PlayRepeatMode.off => PlayRepeatMode.all,
+      PlayRepeatMode.all => PlayRepeatMode.one,
+      PlayRepeatMode.one => PlayRepeatMode.off,
+    };
+    notifyListeners();
+  }
+
+  Future<void> setSpeed(double rate) async {
+    _settings.setPlaybackSpeed(rate);
+    await _player.setRate(_settings.playbackSpeed);
+    notifyListeners();
+  }
+
+  /// Áp dụng Equalizer 10-band và ReplayGain trực tiếp lên pipeline libmpv.
+  Future<void> applyAudioFilters() async {
+    final platform = _player.platform;
+    if (platform is! NativePlayer) return;
+
+    final filters = <String>[];
+
+    if (_settings.eqEnabled) {
+      final bands = _settings.eqBands;
+      for (var i = 0; i < SettingsService.eqFrequencies.length; i++) {
+        final g = bands[i];
+        if (g.abs() >= 0.1) {
+          final freq = SettingsService.eqFrequencies[i];
+          filters.add('equalizer=f=$freq:t=q:w=1.4:g=${g.toStringAsFixed(1)}');
+        }
+      }
+    }
+
+    final gain = currentTrack?.trackGain;
+    if (_settings.replayGain && gain != null && gain.abs() >= 0.1) {
+      final clamped = gain.clamp(-18.0, 12.0);
+      filters.add('volume=${clamped.toStringAsFixed(2)}dB');
+    }
+
+    final af = filters.isEmpty ? '' : 'lavfi=[${filters.join(',')}]';
+    try {
+      await platform.setProperty('af', af);
+    } catch (_) {}
+  }
+
+  void setSleepTimer(Duration? duration) {
+    _sleepTimer?.cancel();
+    _sleepTimer = null;
+    _sleepRemaining = duration;
+    if (duration == null) {
+      notifyListeners();
+      return;
+    }
+    _sleepTimer = Timer.periodic(const Duration(seconds: 1), (t) {
+      final rem = _sleepRemaining;
+      if (rem == null || rem.inSeconds <= 1) {
+        t.cancel();
+        _sleepTimer = null;
+        _sleepRemaining = null;
+        unawaited(pause());
+      } else {
+        _sleepRemaining = rem - const Duration(seconds: 1);
+      }
+      notifyListeners();
+    });
+    notifyListeners();
+  }
+
+  void toggleFavoriteCurrent() {
+    final t = currentTrack;
+    if (t == null) return;
+    t.favorite = !t.favorite;
+    _repo.setFavorite(t.id, t.favorite);
+    notifyListeners();
+  }
+
+  void refreshCurrentFromRepo() {
+    final t = currentTrack;
+    if (t == null) return;
+    final fresh = _repo.trackById(t.id);
+    if (fresh != null && _index >= 0 && _index < _queue.length) {
+      _queue[_index] = fresh;
+      notifyListeners();
+    }
+  }
+
+  void _syncMediaSession() {
+    final t = currentTrack;
+    _audioHandler?.syncState(
+      track: t,
+      playing: _playing,
+      buffering: _buffering,
+      position: _position,
+      duration: duration,
+      artFile: _artwork.fileOf(t?.coverKey),
+    );
+  }
+
+  @override
+  void dispose() {
+    _sleepTimer?.cancel();
+    for (final s in _subs) {
+      unawaited(s.cancel());
+    }
+    unawaited(_player.dispose());
+    super.dispose();
+  }
+}

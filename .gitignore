@@ -1,0 +1,14 @@
+.dart_tool/
+.packages
+build/
+dist/
+.flutter-plugins
+.flutter-plugins-dependencies
+*.iml
+.idea/
+.vscode/
+local.properties
+android/key.properties
+*.jks
+packaging/gdrive_oauth*.json
+packaging/gdrive_public*.json

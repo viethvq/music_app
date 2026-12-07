@@ -1,0 +1,265 @@
+import 'package:flutter/material.dart';
+
+import '../../app.dart';
+import '../../core/utils.dart';
+import '../player/equalizer_sheet.dart';
+
+class SettingsScreen extends StatefulWidget {
+  const SettingsScreen({super.key});
+
+  @override
+  State<SettingsScreen> createState() => _SettingsScreenState();
+}
+
+class _SettingsScreenState extends State<SettingsScreen> {
+  int _streamBytes = 0;
+  int _artBytes = 0;
+  int _offlineBytes = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) => _refreshSizes());
+  }
+
+  Future<void> _refreshSizes() async {
+    final s = AppScope.of(context);
+    final results = await Future.wait([
+      s.proxy.cacheBytes(),
+      s.artwork.totalBytes(),
+      s.offline.totalBytes(),
+    ]);
+    if (!mounted) return;
+    setState(() {
+      _streamBytes = results[0];
+      _artBytes = results[1];
+      _offlineBytes = results[2];
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final services = AppScope.of(context);
+    final settings = services.settings;
+    final scheme = Theme.of(context).colorScheme;
+
+    return ListenableBuilder(
+      listenable: Listenable.merge([settings, services.repo]),
+      builder: (context, _) {
+        final stats = services.repo.stats();
+        return ListView(
+          padding: const EdgeInsets.fromLTRB(20, 20, 20, 110),
+          children: [
+            const Text('Cài đặt',
+                style: TextStyle(fontSize: 26, fontWeight: FontWeight.w800)),
+            const SizedBox(height: 16),
+
+            // Giao diện
+            Card(
+              child: Padding(
+                padding: const EdgeInsets.all(16),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text('Giao diện',
+                        style: TextStyle(
+                            fontSize: 16, fontWeight: FontWeight.w700)),
+                    const SizedBox(height: 12),
+                    SegmentedButton<ThemeMode>(
+                      segments: const [
+                        ButtonSegment(
+                            value: ThemeMode.dark, label: Text('Tối')),
+                        ButtonSegment(
+                            value: ThemeMode.light, label: Text('Sáng')),
+                        ButtonSegment(
+                            value: ThemeMode.system, label: Text('Hệ thống')),
+                      ],
+                      selected: {settings.themeMode},
+                      onSelectionChanged: (s) => settings.setThemeMode(s.first),
+                    ),
+                    const SizedBox(height: 8),
+                    SwitchListTile(
+                      contentPadding: EdgeInsets.zero,
+                      title: const Text('Màu động theo ảnh bìa'),
+                      subtitle: const Text(
+                          'Tự đổi tông màu nhấn theo bài hát đang phát'),
+                      value: settings.dynamicColor,
+                      onChanged: settings.setDynamicColor,
+                    ),
+                  ],
+                ),
+              ),
+            ),
+            const SizedBox(height: 14),
+
+            // Âm thanh & Quét
+            Card(
+              child: Padding(
+                padding: const EdgeInsets.all(16),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text('Âm thanh & Thư viện',
+                        style: TextStyle(
+                            fontSize: 16, fontWeight: FontWeight.w700)),
+                    ListTile(
+                      contentPadding: EdgeInsets.zero,
+                      leading: const Icon(Icons.graphic_eq_rounded),
+                      title: const Text('Bộ cân bằng âm thanh (EQ 10-band)'),
+                      subtitle: Text(settings.eqEnabled
+                          ? 'Đang bật · ${settings.eqPreset}'
+                          : 'Đang tắt'),
+                      trailing: const Icon(Icons.chevron_right_rounded),
+                      onTap: () => showEqualizerSheet(context),
+                    ),
+                    SwitchListTile(
+                      contentPadding: EdgeInsets.zero,
+                      title: const Text('ReplayGain'),
+                      subtitle: const Text('Cân bằng âm lượng giữa các bài'),
+                      value: settings.replayGain,
+                      onChanged: (v) {
+                        settings.setReplayGain(v);
+                        services.player.applyAudioFilters();
+                      },
+                    ),
+                    SwitchListTile(
+                      contentPadding: EdgeInsets.zero,
+                      title: const Text('Tự động quét nguồn khi mở app'),
+                      value: settings.autoScanOnStart,
+                      onChanged: settings.setAutoScanOnStart,
+                    ),
+                  ],
+                ),
+              ),
+            ),
+            const SizedBox(height: 14),
+
+            // Bộ nhớ đệm
+            Card(
+              child: Padding(
+                padding: const EdgeInsets.all(16),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text('Bộ nhớ đệm & Ngoại tuyến',
+                        style: TextStyle(
+                            fontSize: 16, fontWeight: FontWeight.w700)),
+                    const SizedBox(height: 10),
+                    Row(
+                      children: [
+                        const Text('Giới hạn cache stream'),
+                        const Spacer(),
+                        Text('${settings.maxCacheMb} MB',
+                            style: TextStyle(
+                                color: scheme.primary,
+                                fontWeight: FontWeight.w700)),
+                      ],
+                    ),
+                    Slider(
+                      value: settings.maxCacheMb.toDouble(),
+                      min: 256,
+                      max: 4096,
+                      divisions: 15,
+                      onChanged: (v) => settings.setMaxCacheMb(v.round()),
+                    ),
+                    ListTile(
+                      contentPadding: EdgeInsets.zero,
+                      title: const Text('Cache bài hát đang phát'),
+                      subtitle: Text(formatBytes(_streamBytes)),
+                      trailing: TextButton(
+                        onPressed: () async {
+                          await services.proxy.clearCache();
+                          await _refreshSizes();
+                        },
+                        child: const Text('Xoá'),
+                      ),
+                    ),
+                    ListTile(
+                      contentPadding: EdgeInsets.zero,
+                      title: const Text('Cache ảnh bìa'),
+                      subtitle: Text(formatBytes(_artBytes)),
+                      trailing: TextButton(
+                        onPressed: () async {
+                          await services.artwork.clear();
+                          await _refreshSizes();
+                        },
+                        child: const Text('Xoá'),
+                      ),
+                    ),
+                    ListTile(
+                      contentPadding: EdgeInsets.zero,
+                      title: const Text('Nhạc đã tải ngoại tuyến'),
+                      subtitle: Text(formatBytes(_offlineBytes)),
+                      trailing: TextButton(
+                        onPressed: () async {
+                          await services.offline.clearAll();
+                          await _refreshSizes();
+                        },
+                        child: const Text('Xoá hết'),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+            const SizedBox(height: 14),
+
+            // Thống kê
+            Card(
+              child: Padding(
+                padding: const EdgeInsets.all(16),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text('Thống kê thư viện',
+                        style: TextStyle(
+                            fontSize: 16, fontWeight: FontWeight.w700)),
+                    const SizedBox(height: 10),
+                    Wrap(
+                      spacing: 24,
+                      runSpacing: 12,
+                      children: [
+                        _StatItem('Bài hát', '${stats['tracks']}'),
+                        _StatItem('Album', '${stats['albums']}'),
+                        _StatItem('Nghệ sĩ', '${stats['artists']}'),
+                        _StatItem(
+                          'Tổng thời lượng',
+                          formatDuration(
+                              Duration(milliseconds: stats['duration'] ?? 0),
+                              long: true),
+                        ),
+                        _StatItem(
+                            'Tổng dung lượng', formatBytes(stats['size'] ?? 0)),
+                        _StatItem('Tổng lượt nghe', '${stats['plays']}'),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ],
+        );
+      },
+    );
+  }
+}
+
+class _StatItem extends StatelessWidget {
+  const _StatItem(this.label, this.value);
+  final String label;
+  final String value;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(value,
+            style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w800)),
+        Text(label,
+            style: TextStyle(fontSize: 12, color: scheme.onSurfaceVariant)),
+      ],
+    );
+  }
+}

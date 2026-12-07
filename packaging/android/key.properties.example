@@ -1,0 +1,7 @@
+# Sao chep file nay thanh android/key.properties de ky ban Android release.
+# Tao keystore bang lenh:
+#   keytool -genkey -v -keystore android/aurora-release.jks -keyalg RSA -keysize 2048 -validity 10000 -alias aurora
+storePassword=CHANGE_ME_STORE_PASSWORD
+keyPassword=CHANGE_ME_KEY_PASSWORD
+keyAlias=aurora
+storeFile=../aurora-release.jks

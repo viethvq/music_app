@@ -1,0 +1,84 @@
+import 'dart:async';
+import 'dart:io';
+
+import 'package:flutter/material.dart';
+import 'package:media_kit/media_kit.dart';
+import 'package:path/path.dart' as p;
+import 'package:path_provider/path_provider.dart';
+
+import 'app.dart';
+import 'core/app_log.dart';
+import 'data/database.dart';
+import 'data/library_repository.dart';
+import 'player/offline_manager.dart';
+import 'player/player_controller.dart';
+import 'player/stream_proxy.dart';
+import 'scanner/library_scanner.dart';
+import 'services/artwork_cache.dart';
+import 'services/lyrics_service.dart';
+import 'services/settings_service.dart';
+import 'sources/source_manager.dart';
+
+Future<void> main() async {
+  WidgetsFlutterBinding.ensureInitialized();
+  MediaKit.ensureInitialized();
+
+  final supportDir = await getApplicationSupportDirectory();
+  final cacheDir = await getApplicationCacheDirectory();
+  await AppLog.init(supportDir);
+
+  final db = await AppDatabase.open(supportDir);
+  final repo = LibraryRepository(db);
+  final settings = await SettingsService.load(supportDir);
+  final artwork = ArtworkCache(Directory(p.join(cacheDir.path, 'artwork')));
+  await artwork.ensureReady();
+
+  final sources = SourceManager(repo);
+  final builtInDrives = await sources.ensureBuiltInPublicDrives();
+  final scanner = LibraryScanner(repo, sources, artwork);
+  final proxy = StreamProxy(
+    repo,
+    sources,
+    settings,
+    Directory(p.join(cacheDir.path, 'streams')),
+  );
+  await proxy.start();
+
+  final offline = OfflineManager(
+    repo,
+    sources,
+    Directory(p.join(supportDir.path, 'offline')),
+  );
+  final lyrics = LyricsService(repo, sources);
+  final player = PlayerController(repo, proxy, artwork, settings);
+  await player.init();
+
+  final services = AppServices(
+    db: db,
+    repo: repo,
+    settings: settings,
+    artwork: artwork,
+    sources: sources,
+    scanner: scanner,
+    proxy: proxy,
+    offline: offline,
+    lyrics: lyrics,
+    player: player,
+  );
+
+  if (settings.autoScanOnStart && sources.configs.isNotEmpty) {
+    unawaited(scanner.scanAll());
+  } else {
+    final pendingBuiltIns =
+        builtInDrives.where((c) => c.lastScan == null).toList();
+    if (pendingBuiltIns.isNotEmpty) {
+      unawaited(() async {
+        for (final c in pendingBuiltIns) {
+          await scanner.scanSource(c);
+        }
+      }());
+    }
+  }
+
+  runApp(AuroraApp(services: services));
+}

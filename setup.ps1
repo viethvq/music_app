@@ -1,0 +1,168 @@
+$ErrorActionPreference = 'Stop'
+
+Write-Host '=== ViệtHVQ Music - Khoi tao Windows & Android ===' -ForegroundColor Cyan
+
+if (-not (Get-Command flutter -ErrorAction SilentlyContinue)) {
+    Write-Error 'Khong tim thay lenh "flutter" trong PATH. Hay cai dat Flutter SDK (>= 3.47.0) truoc.'
+    exit 1
+}
+
+$root = Split-Path -Parent $MyInvocation.MyCommand.Path
+Set-Location $root
+
+# Sao luu cac file cau hinh hien co de tranh bi flutter create ghi de
+$backupDir = Join-Path $env:TEMP ('aurora_backup_' + [guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Path $backupDir | Out-Null
+$preserve = @('pubspec.yaml', 'analysis_options.yaml', '.gitignore', 'README.md')
+foreach ($f in $preserve) {
+    if (Test-Path $f) { Copy-Item $f (Join-Path $backupDir $f) -Force }
+}
+
+Write-Host 'Dang tao thu muc windows/ va android/...' -ForegroundColor Yellow
+flutter create --platforms=windows,android --org com.auroramusic --project-name music_app .
+
+foreach ($f in $preserve) {
+    $bak = Join-Path $backupDir $f
+    if (Test-Path $bak) { Copy-Item $bak $f -Force }
+}
+Remove-Item -Recurse -Force $backupDir -ErrorAction SilentlyContinue
+if (Test-Path 'test\widget_test.dart') {
+    Remove-Item 'test\widget_test.dart' -Force
+}
+
+# 1. Patch AndroidManifest.xml
+$manifestPath = Join-Path $root 'android\app\src\main\AndroidManifest.xml'
+if (Test-Path $manifestPath) {
+    $xml = Get-Content -Raw -Encoding UTF8 $manifestPath
+
+    if ($xml -notmatch 'xmlns:tools=') {
+        $xml = $xml -replace '<manifest\s+xmlns:android="http://schemas\.android\.com/apk/res/android"',
+            '<manifest xmlns:android="http://schemas.android.com/apk/res/android" xmlns:tools="http://schemas.android.com/tools"'
+    }
+
+    $perms = @(
+        '<uses-permission android:name="android.permission.INTERNET"/>',
+        '<uses-permission android:name="android.permission.WAKE_LOCK"/>',
+        '<uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>',
+        '<uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK"/>'
+    )
+    $missingPerms = ($perms | Where-Object { $xml -notmatch [regex]::Escape($_) }) -join "`n    "
+    if ($missingPerms) {
+        $xml = $xml -replace '(<application\b)', "    $missingPerms`n`n    `$1"
+    }
+
+    if ($xml -notmatch 'android:usesCleartextTraffic') {
+        $xml = $xml -replace '(<application\b)', '$1 android:usesCleartextTraffic="true"'
+    }
+
+    if ($xml -notmatch 'android:label="ViệtHVQ Music"') {
+        $xml = $xml -replace 'android:label="[^"]+"', 'android:label="ViệtHVQ Music"'
+    }
+
+    if ($xml -notmatch 'com\.ryanheise\.audioservice\.AudioServiceActivity') {
+        $xml = $xml -replace 'android:name="\.MainActivity"', 'android:name="com.ryanheise.audioservice.AudioServiceActivity"'
+    }
+
+    if ($xml -notmatch 'com\.ryanheise\.audioservice\.AudioService"') {
+        $serviceBlock = @'
+        <service
+            android:name="com.ryanheise.audioservice.AudioService"
+            android:foregroundServiceType="mediaPlayback"
+            android:exported="true"
+            tools:ignore="Instantiatable">
+            <intent-filter>
+                <action android:name="android.media.browse.MediaBrowserService" />
+            </intent-filter>
+        </service>
+        <receiver
+            android:name="com.ryanheise.audioservice.MediaButtonReceiver"
+            android:exported="true"
+            tools:ignore="Instantiatable">
+            <intent-filter>
+                <action android:name="android.intent.action.MEDIA_BUTTON" />
+            </intent-filter>
+        </receiver>
+    </application>
+'@
+        $xml = $xml -replace '</application>', $serviceBlock
+    }
+
+    Set-Content -Encoding UTF8 -Path $manifestPath -Value $xml
+    Write-Host 'Da cap nhat AndroidManifest.xml' -ForegroundColor Green
+}
+
+# 2. Patch minSdk >= 24 (yeu cau cua dart_smb2) va cau hinh ky release Android
+$ktsPath = Join-Path $root 'android\app\build.gradle.kts'
+$groovyPath = Join-Path $root 'android\app\build.gradle'
+if (Test-Path $ktsPath) {
+    $g = Get-Content -Raw -Encoding UTF8 $ktsPath
+    $g = $g -replace 'minSdk\s*=\s*flutter\.minSdkVersion', 'minSdk = 24'
+    $g = $g -replace 'minSdk\s*=\s*\d+', 'minSdk = 24'
+
+    if ($g -notmatch 'keystorePropertiesFile') {
+        $g = "import java.util.Properties`nimport java.io.FileInputStream`n`n" + $g
+        $propBlock = @'
+val keystorePropertiesFile = rootProject.file("key.properties")
+val keystoreProperties = Properties()
+if (keystorePropertiesFile.exists()) {
+    keystoreProperties.load(FileInputStream(keystorePropertiesFile))
+}
+
+android {
+'@
+        $g = $g -replace 'android\s*\{', $propBlock
+
+        $signBlock = @'
+    signingConfigs {
+        create("release") {
+            if (keystorePropertiesFile.exists()) {
+                keyAlias = keystoreProperties.getProperty("keyAlias")
+                keyPassword = keystoreProperties.getProperty("keyPassword")
+                storeFile = file(keystoreProperties.getProperty("storeFile"))
+                storePassword = keystoreProperties.getProperty("storePassword")
+            }
+        }
+    }
+
+    buildTypes {
+'@
+        $g = $g -replace 'buildTypes\s*\{', $signBlock
+        $g = $g -replace 'signingConfig\s*=\s*signingConfigs\.getByName\("debug"\)',
+            'signingConfig = signingConfigs.getByName(if (keystorePropertiesFile.exists()) "release" else "debug")'
+    }
+
+    Set-Content -Encoding UTF8 -Path $ktsPath -Value $g
+    Write-Host 'Da cap nhat build.gradle.kts (minSdk = 24 & release signing)' -ForegroundColor Green
+} elseif (Test-Path $groovyPath) {
+    $g = Get-Content -Raw -Encoding UTF8 $groovyPath
+    $g = $g -replace 'minSdkVersion\s+flutter\.minSdkVersion', 'minSdkVersion 24'
+    $g = $g -replace 'minSdk\s+flutter\.minSdkVersion', 'minSdk 24'
+    Set-Content -Encoding UTF8 -Path $groovyPath -Value $g
+    Write-Host 'Da dat minSdkVersion 24 trong build.gradle' -ForegroundColor Green
+}
+
+# 3. Tat Kotlin incremental cache de tranh loi khoa file tren Windows
+$gradleProps = Join-Path $root 'android\gradle.properties'
+if (Test-Path $gradleProps) {
+    $gp = Get-Content -Raw -Encoding UTF8 $gradleProps
+    if ($gp -notmatch 'kotlin\.incremental') {
+        Add-Content -Encoding UTF8 -Path $gradleProps -Value "`nkotlin.incremental=false"
+    }
+}
+
+# 4. Dat ten cua so Windows thanh ViệtHVQ Music
+$winMain = Join-Path $root 'windows\runner\main.cpp'
+if (Test-Path $winMain) {
+    $cpp = Get-Content -Raw -Encoding UTF8 $winMain
+    $cpp = $cpp -replace 'L"music_app"', 'L"Vi\u1ec7tHVQ Music"'
+    Set-Content -Encoding UTF8 -Path $winMain -Value $cpp
+    Write-Host 'Da dat tieu de cua so Windows' -ForegroundColor Green
+}
+
+Write-Host 'Dang tai cac package (flutter pub get)...' -ForegroundColor Yellow
+flutter pub get
+
+Write-Host ''
+Write-Host 'Hoan tat! Ban co the chay:' -ForegroundColor Green
+Write-Host '  Windows: flutter run -d windows'
+Write-Host '  Android: flutter run -d android'

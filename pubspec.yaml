@@ -1,0 +1,41 @@
+name: music_app
+description: "Aurora Music - nghe nhạc trực tiếp từ NAS (SMB2/3) và Google Drive."
+publish_to: 'none'
+version: 1.0.0+1
+
+environment:
+  sdk: ^3.10.0
+  flutter: ">=3.47.0"
+
+dependencies:
+  flutter:
+    sdk: flutter
+
+  # Phát nhạc (libmpv) - FLAC/ALAC/OPUS/..., gapless, EQ
+  media_kit: ^1.2.0
+  media_kit_libs_audio: ^1.0.6
+  # Điều khiển trên màn hình khoá / thông báo (Android)
+  audio_service: ^0.18.18
+
+  # SMB2/3 (libsmb2) - Android + Windows
+  dart_smb2: ^0.5.2
+
+  # Google Drive (OAuth 2.0 PKCE + Drive API v3)
+  http: ^1.2.2
+  url_launcher: ^6.3.1
+
+  # Lưu trữ
+  sqlite3: ^2.7.6
+  sqlite3_flutter_libs: ^0.5.32
+  flutter_secure_storage: ^9.2.4
+  path_provider: ^2.1.5
+  path: ^1.9.0
+  crypto: ^3.0.6
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^5.0.0
+
+flutter:
+  uses-material-design: true
