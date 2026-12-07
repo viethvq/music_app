@@ -30,6 +30,7 @@ class SecureStore {
 
   static String smbPasswordKey(String sourceId) => 'smb_pw_$sourceId';
   static String driveTokenKey(String sourceId) => 'gdrive_tok_$sourceId';
+  static String driveApiKey(String sourceId) => 'gdrive_apikey_$sourceId';
   static const driveClientIdKey = 'gdrive_client_id';
   static const driveClientSecretKey = 'gdrive_client_secret';
 }

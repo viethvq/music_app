@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../../app.dart';
 import '../../data/models.dart';
+import '../../services/secure_store.dart';
 import '../../sources/gdrive_auth.dart';
 import '../../sources/gdrive_source.dart';
 import '../../sources/source_manager.dart';
@@ -15,184 +16,125 @@ class GDriveSourceDialog extends StatefulWidget {
 }
 
 class _GDriveSourceDialogState extends State<GDriveSourceDialog> {
+  final _form = GlobalKey<FormState>();
   late final TextEditingController _name;
-  final TextEditingController _clientId = TextEditingController();
-  final TextEditingController _clientSecret = TextEditingController();
+  late final TextEditingController _folderInput;
+  final TextEditingController _apiKey = TextEditingController();
 
-  DriveTokens? _tokens;
-  String _email = '';
-  late List<DriveFolderRef> _selectedFolders;
+  bool _hideKey = true;
+  bool _busy = false;
+  bool _statusOk = false;
+  String? _statusMsg;
 
-  bool _signingIn = false;
-  bool _loadingFolders = false;
-  bool _showCustomOAuth = !DriveClientCredentials.hasBuiltIn;
-  String? _error;
-
-  // Trạng thái trình duyệt thư mục Drive
-  bool _sharedWithMe = false;
-  final List<DriveFolderRef> _breadcrumb = [
-    const DriveFolderRef(id: 'root', name: 'Drive của tôi'),
-  ];
-  List<DriveFolderRef> _currentFolders = [];
+  static const _defaultName = 'Kho nhạc Google Drive';
+  bool get _hasBuiltInKey => BuiltInPublicDrive.defaultApiKey.isNotEmpty;
 
   @override
   void initState() {
     super.initState();
     final e = widget.existing;
-    _name = TextEditingController(text: e?.name ?? 'Google Drive cá nhân');
-    _email = e?.accountEmail ?? '';
-    _selectedFolders = List<DriveFolderRef>.from(e?.driveFolders ?? const []);
-    _init();
-  }
-
-  DriveClientCredentials get _effectiveCreds {
-    final customId = _clientId.text.trim();
-    if (customId.isNotEmpty) {
-      return DriveClientCredentials(customId, _clientSecret.text.trim());
-    }
-    return DriveClientCredentials.builtIn;
-  }
-
-  Future<void> _init() async {
-    final custom = await DriveClientCredentials.loadCustom();
-    if (!mounted) return;
-    if (custom != null) {
-      _clientId.text = custom.clientId;
-      _clientSecret.text = custom.clientSecret;
-      setState(() => _showCustomOAuth = true);
-    }
-
-    if (widget.existing != null) {
-      final tok = await DriveAuth.loadTokens(widget.existing!.id);
-      if (tok != null && mounted) {
-        setState(() => _tokens = tok);
-        await _loadFolder('root');
-      }
+    _name = TextEditingController(text: e?.name ?? _defaultName);
+    _folderInput = TextEditingController(
+      text: (e != null && e.driveFolders.isNotEmpty)
+          ? e.driveFolders.first.id
+          : '',
+    );
+    if (e != null) {
+      SecureStore.instance.read(SecureStore.driveApiKey(e.id)).then((v) {
+        if (mounted && v != null && v.isNotEmpty) _apiKey.text = v;
+      });
     }
   }
 
   @override
   void dispose() {
     _name.dispose();
-    _clientId.dispose();
-    _clientSecret.dispose();
+    _folderInput.dispose();
+    _apiKey.dispose();
     super.dispose();
   }
 
-  Future<void> _signIn() async {
-    final creds = _effectiveCreds;
-    if (!creds.isValid) {
+  String get _effectiveApiKey {
+    final custom = _apiKey.text.trim();
+    return custom.isNotEmpty ? custom : BuiltInPublicDrive.defaultApiKey;
+  }
+
+  Future<void> _test() async {
+    if (!_form.currentState!.validate()) return;
+    final folderId = GDriveSource.extractFolderId(_folderInput.text);
+    final key = _effectiveApiKey;
+    if (folderId.isEmpty) {
       setState(() {
-        _showCustomOAuth = true;
-        _error = 'Vui lòng nhập OAuth Client ID trước khi đăng nhập.';
+        _statusOk = false;
+        _statusMsg = 'Link hoặc Folder ID Google Drive không hợp lệ.';
       });
       return;
     }
+    if (key.isEmpty) {
+      setState(() {
+        _statusOk = false;
+        _statusMsg = 'Vui lòng nhập Google API Key.';
+      });
+      return;
+    }
+
     setState(() {
-      _signingIn = true;
-      _error = null;
+      _busy = true;
+      _statusMsg = null;
     });
     try {
-      if (_showCustomOAuth) {
-        await DriveClientCredentials.save(_clientId.text, _clientSecret.text);
-      } else {
-        await DriveClientCredentials.clearCustom();
+      final res = await GDriveSource.testPublicFolder(folderId, key);
+      if (!mounted) return;
+      if (_name.text.trim().isEmpty || _name.text.trim() == _defaultName) {
+        _name.text = res.folderName;
       }
-      final auth = DriveAuth(creds);
-      final tokens = await auth.signIn();
-      final email = await DriveAuth.fetchEmail(tokens.accessToken);
+      setState(() {
+        _statusOk = true;
+        _statusMsg =
+            'Kết nối thành công: "${res.folderName}" (${res.itemCount} mục ở thư mục gốc)';
+      });
+    } catch (e) {
       if (!mounted) return;
       setState(() {
-        _tokens = tokens;
-        _email = email;
-        if (email.isNotEmpty && _name.text == 'Google Drive cá nhân') {
-          _name.text = 'Drive ($email)';
-        }
+        _statusOk = false;
+        _statusMsg = e.toString();
       });
-      await _loadFolder('root');
-    } catch (e) {
-      if (mounted) setState(() => _error = e.toString());
     } finally {
-      if (mounted) setState(() => _signingIn = false);
+      if (mounted) setState(() => _busy = false);
     }
-  }
-
-  Future<void> _loadFolder(String folderId, {bool? shared}) async {
-    if (_tokens == null) return;
-    setState(() {
-      _loadingFolders = true;
-      _error = null;
-      if (shared != null) _sharedWithMe = shared;
-    });
-    try {
-      final creds = _effectiveCreds;
-      final dummy = SourceConfig(
-        id: widget.existing?.id ?? 'tmp',
-        type: SourceType.gdrive,
-        name: _name.text,
-      );
-      final src = GDriveSource(dummy, DriveAuth(creds), _tokens!);
-      try {
-        final raw = await src.listRaw(
-          folderId,
-          foldersOnly: true,
-          sharedWithMe: _sharedWithMe && folderId == 'shared',
-        );
-        if (!mounted) return;
-        setState(() {
-          _currentFolders = [
-            for (final f in raw)
-              DriveFolderRef(
-                id: f['id'] as String,
-                name: f['name'] as String,
-              ),
-          ];
-        });
-      } finally {
-        await src.dispose();
-      }
-    } catch (e) {
-      if (mounted) setState(() => _error = e.toString());
-    } finally {
-      if (mounted) setState(() => _loadingFolders = false);
-    }
-  }
-
-  void _toggleSelected(DriveFolderRef folder) {
-    setState(() {
-      final idx = _selectedFolders.indexWhere((f) => f.id == folder.id);
-      if (idx >= 0) {
-        _selectedFolders.removeAt(idx);
-      } else {
-        _selectedFolders.add(folder);
-      }
-    });
   }
 
   Future<void> _save() async {
-    if (_tokens == null) {
-      setState(() => _error = 'Hãy đăng nhập Google trước khi lưu.');
+    if (!_form.currentState!.validate()) return;
+    final folderId = GDriveSource.extractFolderId(_folderInput.text);
+    final key = _effectiveApiKey;
+    if (folderId.isEmpty) {
+      setState(() {
+        _statusOk = false;
+        _statusMsg = 'Link hoặc Folder ID Google Drive không hợp lệ.';
+      });
       return;
     }
-    if (_selectedFolders.isEmpty) {
-      setState(() => _error = 'Hãy chọn ít nhất 1 thư mục nhạc trên Google Drive.');
+    if (key.isEmpty) {
+      setState(() {
+        _statusOk = false;
+        _statusMsg = 'Vui lòng nhập Google API Key.';
+      });
       return;
     }
-    if (_showCustomOAuth) {
-      await DriveClientCredentials.save(_clientId.text, _clientSecret.text);
-    } else {
-      await DriveClientCredentials.clearCustom();
-    }
+
+    final displayName =
+        _name.text.trim().isEmpty ? _defaultName : _name.text.trim();
     final cfg = SourceConfig(
       id: widget.existing?.id ?? SourceManager.newId(),
       type: SourceType.gdrive,
-      name: _name.text.trim().isEmpty ? 'Google Drive' : _name.text.trim(),
-      driveFolders: _selectedFolders,
-      accountEmail: _email,
+      name: displayName,
+      driveFolders: [DriveFolderRef(id: folderId, name: displayName)],
+      drivePublicApi: true,
       enabled: widget.existing?.enabled ?? true,
       lastScan: widget.existing?.lastScan,
     );
-    await AppScope.of(context).sources.addOrUpdateDrive(cfg, _tokens);
+    await AppScope.of(context).sources.addOrUpdatePublicDrive(cfg, _apiKey.text);
     if (mounted) Navigator.pop(context, cfg);
   }
 
@@ -201,228 +143,120 @@ class _GDriveSourceDialogState extends State<GDriveSourceDialog> {
     final scheme = Theme.of(context).colorScheme;
     return AlertDialog(
       title: Text(widget.existing == null
-          ? 'Thêm Google Drive cá nhân'
-          : 'Sửa Google Drive cá nhân'),
+          ? 'Thêm kho Google Drive'
+          : 'Sửa kho Google Drive'),
       content: SizedBox(
-        width: 540,
-        child: SingleChildScrollView(
+        width: 500,
+        child: Form(
+          key: _form,
           child: Column(
             mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              TextField(
-                controller: _name,
-                decoration: const InputDecoration(
-                  labelText: 'Tên hiển thị',
-                  hintText: 'Google Drive cá nhân',
-                ),
-              ),
-              const SizedBox(height: 16),
-              Row(
-                children: [
-                  FilledButton.icon(
-                    onPressed: _signingIn ? null : _signIn,
-                    icon: _signingIn
-                        ? const SizedBox(
-                            width: 16,
-                            height: 16,
-                            child: CircularProgressIndicator(strokeWidth: 2))
-                        : const Icon(Icons.login_rounded),
-                    label: Text(_tokens == null
-                        ? 'Đăng nhập Google'
-                        : 'Đăng nhập lại'),
-                  ),
-                  const SizedBox(width: 12),
-                  if (_tokens != null)
-                    Expanded(
-                      child: Text(
-                        _email.isNotEmpty ? 'Đã đăng nhập: $_email' : 'Đã kết nối',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                            color: Colors.green.shade300,
-                            fontWeight: FontWeight.w600),
-                      ),
-                    ),
-                ],
-              ),
-              if (!_showCustomOAuth) ...[
-                const SizedBox(height: 4),
-                Align(
-                  alignment: Alignment.centerLeft,
-                  child: TextButton.icon(
-                    onPressed: () => setState(() => _showCustomOAuth = true),
-                    icon: const Icon(Icons.tune_rounded, size: 16),
-                    label: const Text('Tuỳ chỉnh OAuth Client (nâng cao)'),
-                    style: TextButton.styleFrom(
-                      padding: const EdgeInsets.symmetric(horizontal: 6),
-                      textStyle: const TextStyle(fontSize: 12.5),
-                    ),
-                  ),
-                ),
-              ] else ...[
-                const SizedBox(height: 12),
-                ExpansionTile(
-                  tilePadding: EdgeInsets.zero,
-                  initiallyExpanded: _tokens == null || _clientId.text.isNotEmpty,
-                  title: const Text('Cấu hình OAuth Client (Google Cloud)',
-                      style:
-                          TextStyle(fontWeight: FontWeight.w600, fontSize: 14)),
-                  subtitle: Text(
-                    _clientId.text.isEmpty
-                        ? 'Cần nhập Client ID loại "Desktop app"'
-                        : 'Đang dùng Client ID tuỳ chỉnh',
-                    style:
-                        TextStyle(fontSize: 12, color: scheme.onSurfaceVariant),
-                  ),
-                  children: [
-                    TextField(
-                      controller: _clientId,
-                      decoration: const InputDecoration(
-                        labelText: 'OAuth Client ID *',
-                        hintText: 'xxxx.apps.googleusercontent.com',
-                      ),
-                    ),
-                    const SizedBox(height: 8),
-                    TextField(
-                      controller: _clientSecret,
-                      decoration: const InputDecoration(
-                        labelText: 'Client Secret (nếu Google cấp)',
-                      ),
-                    ),
-                    const SizedBox(height: 8),
-                    Text(
-                      'Cách lấy cho tài khoản cá nhân: Vào console.cloud.google.com -> Tạo Project -> Bật "Google Drive API" -> OAuth consent screen (External, thêm Gmail của bạn vào Test users) -> Credentials -> Create OAuth client ID (chọn Desktop app).',
-                      style: TextStyle(
-                          fontSize: 12, color: scheme.onSurfaceVariant),
-                    ),
-                    if (DriveClientCredentials.hasBuiltIn) ...[
-                      const SizedBox(height: 6),
-                      Align(
-                        alignment: Alignment.centerLeft,
-                        child: TextButton(
-                          onPressed: () {
-                            _clientId.clear();
-                            _clientSecret.clear();
-                            setState(() => _showCustomOAuth = false);
-                          },
-                          child: const Text('Dùng cấu hình mặc định'),
-                        ),
-                      ),
-                    ],
-                    const SizedBox(height: 8),
-                  ],
-                ),
-              ],
-
-              if (_tokens != null) ...[
-                const Divider(height: 24),
-                Row(
-                  children: [
-                    const Text('Chọn thư mục chứa nhạc',
-                        style: TextStyle(fontWeight: FontWeight.w700)),
-                    const Spacer(),
-                    SegmentedButton<bool>(
-                      segments: const [
-                        ButtonSegment(
-                            value: false, label: Text('Drive của tôi')),
-                        ButtonSegment(
-                            value: true, label: Text('Được chia sẻ')),
-                      ],
-                      selected: {_sharedWithMe},
-                      onSelectionChanged: (s) {
-                        final shared = s.first;
-                        _breadcrumb
-                          ..clear()
-                          ..add(shared
-                              ? const DriveFolderRef(
-                                  id: 'shared', name: 'Được chia sẻ')
-                              : const DriveFolderRef(
-                                  id: 'root', name: 'Drive của tôi'));
-                        _loadFolder(_breadcrumb.first.id, shared: shared);
-                      },
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 8),
-                SingleChildScrollView(
-                  scrollDirection: Axis.horizontal,
-                  child: Row(
+              Flexible(
+                child: SingleChildScrollView(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      for (var i = 0; i < _breadcrumb.length; i++) ...[
-                        if (i > 0)
-                          const Icon(Icons.chevron_right_rounded, size: 18),
-                        ActionChip(
-                          label: Text(_breadcrumb[i].name),
-                          onPressed: () {
-                            _breadcrumb.removeRange(i + 1, _breadcrumb.length);
-                            _loadFolder(_breadcrumb.last.id);
-                          },
+                      TextFormField(
+                        controller: _name,
+                        decoration: const InputDecoration(
+                          labelText: 'Tên hiển thị',
+                          hintText: _defaultName,
                         ),
-                      ],
-                    ],
-                  ),
-                ),
-                const SizedBox(height: 8),
-                Container(
-                  height: 210,
-                  decoration: BoxDecoration(
-                    border: Border.all(
-                        color: scheme.outlineVariant.withValues(alpha: 0.3)),
-                    borderRadius: BorderRadius.circular(12),
-                  ),
-                  child: _loadingFolders
-                      ? const Center(child: CircularProgressIndicator())
-                      : _currentFolders.isEmpty
-                          ? const Center(
-                              child: Text('Không có thư mục con nào'))
-                          : ListView.builder(
-                              itemCount: _currentFolders.length,
-                              itemBuilder: (_, i) {
-                                final f = _currentFolders[i];
-                                final picked = _selectedFolders
-                                    .any((e) => e.id == f.id);
-                                return ListTile(
-                                  dense: true,
-                                  leading: Checkbox(
-                                    value: picked,
-                                    onChanged: (_) => _toggleSelected(f),
-                                  ),
-                                  title: Text(f.name),
-                                  trailing: IconButton(
-                                    tooltip: 'Mở thư mục con',
-                                    icon: const Icon(
-                                        Icons.chevron_right_rounded),
-                                    onPressed: () {
-                                      _breadcrumb.add(f);
-                                      _loadFolder(f.id);
-                                    },
-                                  ),
-                                  onTap: () => _toggleSelected(f),
-                                );
-                              },
+                      ),
+                      const SizedBox(height: 12),
+                      TextFormField(
+                        controller: _folderInput,
+                        decoration: const InputDecoration(
+                          labelText: 'Link hoặc Folder ID Google Drive *',
+                          hintText:
+                              'https://drive.google.com/drive/folders/...',
+                        ),
+                        validator: (v) {
+                          if (v == null || v.trim().isEmpty) {
+                            return 'Nhập link hoặc Folder ID';
+                          }
+                          if (GDriveSource.extractFolderId(v).isEmpty) {
+                            return 'Link hoặc Folder ID không hợp lệ';
+                          }
+                          return null;
+                        },
+                      ),
+                      const SizedBox(height: 12),
+                      TextFormField(
+                        controller: _apiKey,
+                        obscureText: _hideKey,
+                        decoration: InputDecoration(
+                          labelText: _hasBuiltInKey
+                              ? 'Google API Key (tuỳ chọn)'
+                              : 'Google API Key *',
+                          helperText: _hasBuiltInKey
+                              ? 'Để trống để dùng API Key mặc định của app, hoặc nhập API Key riêng'
+                              : 'API Key đã bật Google Drive API',
+                          helperMaxLines: 2,
+                          suffixIcon: IconButton(
+                            onPressed: () => setState(() => _hideKey = !_hideKey),
+                            icon: Icon(_hideKey
+                                ? Icons.visibility_outlined
+                                : Icons.visibility_off_outlined),
+                          ),
+                        ),
+                        validator: (v) {
+                          if (!_hasBuiltInKey &&
+                              (v == null || v.trim().isEmpty)) {
+                            return 'Nhập Google API Key';
+                          }
+                          return null;
+                        },
+                      ),
+                      const SizedBox(height: 12),
+                      Container(
+                        padding: const EdgeInsets.all(10),
+                        decoration: BoxDecoration(
+                          color: scheme.primary.withValues(alpha: 0.08),
+                          borderRadius: BorderRadius.circular(10),
+                          border: Border.all(
+                              color: scheme.primary.withValues(alpha: 0.25)),
+                        ),
+                        child: Row(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Icon(Icons.info_outline_rounded,
+                                size: 18, color: scheme.primary),
+                            const SizedBox(width: 8),
+                            const Expanded(
+                              child: Text(
+                                'Thư mục Google Drive cần bật chia sẻ "Bất kỳ ai có đường liên kết -> Người xem". Không cần đăng nhập tài khoản Google.',
+                                style: TextStyle(fontSize: 12.5, height: 1.35),
+                              ),
                             ),
-                ),
-                if (_selectedFolders.isNotEmpty) ...[
-                  const SizedBox(height: 10),
-                  Wrap(
-                    spacing: 6,
-                    runSpacing: 6,
-                    children: [
-                      for (final f in _selectedFolders)
-                        InputChip(
-                          label: Text(f.name),
-                          onDeleted: () => _toggleSelected(f),
+                          ],
                         ),
+                      ),
                     ],
                   ),
-                ],
-              ],
-
-              if (_error != null) ...[
+                ),
+              ),
+              if (_statusMsg != null) ...[
                 const SizedBox(height: 10),
-                Text(_error!,
-                    style: TextStyle(color: scheme.error, fontSize: 12.5)),
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.all(10),
+                  decoration: BoxDecoration(
+                    color: (_statusOk ? Colors.green : scheme.error)
+                        .withValues(alpha: 0.12),
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                  child: SelectableText(
+                    _statusMsg!,
+                    style: TextStyle(
+                      fontSize: 12.5,
+                      color:
+                          _statusOk ? Colors.green.shade300 : scheme.error,
+                    ),
+                  ),
+                ),
               ],
             ],
           ),
@@ -430,11 +264,20 @@ class _GDriveSourceDialogState extends State<GDriveSourceDialog> {
       ),
       actions: [
         TextButton(
-          onPressed: () => Navigator.pop(context),
+          onPressed: _busy ? null : () => Navigator.pop(context),
           child: const Text('Huỷ'),
         ),
+        OutlinedButton(
+          onPressed: _busy ? null : _test,
+          child: _busy
+              ? const SizedBox(
+                  width: 16,
+                  height: 16,
+                  child: CircularProgressIndicator(strokeWidth: 2))
+              : const Text('Kiểm tra'),
+        ),
         FilledButton(
-          onPressed: _save,
+          onPressed: _busy ? null : _save,
           child: const Text('Lưu'),
         ),
       ],

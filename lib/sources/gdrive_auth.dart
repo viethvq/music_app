@@ -281,6 +281,9 @@ class BuiltInPublicDrive {
 
   static bool get isConfigured => entries.isNotEmpty;
 
+  static String get defaultApiKey =>
+      entries.isEmpty ? '' : entries.first.apiKey;
+
   static BuiltInPublicDriveEntry? byId(String id) {
     for (final e in entries) {
       if (e.id == id) return e;

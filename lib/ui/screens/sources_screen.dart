@@ -36,7 +36,7 @@ class SourcesScreen extends StatelessWidget {
                         style: TextStyle(
                             fontSize: 26, fontWeight: FontWeight.w800)),
                     Text(
-                      'Kết nối NAS (SMB2/3 qua IP hoặc domain) và Google Drive cá nhân',
+                      'Kết nối NAS (SMB2/3 qua IP hoặc domain) và Google Drive (Link thư mục / API Key)',
                       style: TextStyle(color: scheme.onSurfaceVariant),
                     ),
                   ],

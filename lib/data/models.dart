@@ -22,6 +22,7 @@ class SourceConfig {
     this.versionPref = SmbVersionPref.auto,
     this.driveFolders = const [],
     this.accountEmail = '',
+    this.drivePublicApi = false,
     this.enabled = true,
     this.lastScan,
   });
@@ -47,6 +48,7 @@ class SourceConfig {
   // ---- Google Drive ----
   List<DriveFolderRef> driveFolders;
   String accountEmail;
+  bool drivePublicApi;
 
   bool enabled;
   DateTime? lastScan;
@@ -54,6 +56,7 @@ class SourceConfig {
   static const builtInPublicDriveId = 'builtin_gdrive_public';
   bool get isBuiltInPublicDrive =>
       id == builtInPublicDriveId || id.startsWith('${builtInPublicDriveId}_');
+  bool get isPublicDrive => isBuiltInPublicDrive || drivePublicApi;
 
   bool get isSmb => type == SourceType.smb;
   bool get isDrive => type == SourceType.gdrive;
@@ -74,6 +77,12 @@ class SourceConfig {
     if (isBuiltInPublicDrive) {
       return 'Kho nhạc mặc định (Google Drive · không cần đăng nhập)';
     }
+    if (drivePublicApi) {
+      final fid = driveFolders.isEmpty ? '' : driveFolders.first.id;
+      return fid.isEmpty
+          ? 'Google Drive công khai'
+          : 'Google Drive công khai · $fid';
+    }
     final n = driveFolders.length;
     return '${accountEmail.isEmpty ? 'Google Drive' : accountEmail} · $n thư mục';
   }
@@ -92,6 +101,7 @@ class SourceConfig {
         'versionPref': versionPref.name,
         'driveFolders': driveFolders.map((e) => e.toJson()).toList(),
         'accountEmail': accountEmail,
+        'drivePublicApi': drivePublicApi,
         'enabled': enabled,
         'lastScan': lastScan?.toIso8601String(),
       };
@@ -113,6 +123,7 @@ class SourceConfig {
             .map((e) => DriveFolderRef.fromJson(e as Map<String, dynamic>))
             .toList(),
         accountEmail: j['accountEmail'] as String? ?? '',
+        drivePublicApi: j['drivePublicApi'] as bool? ?? false,
         enabled: j['enabled'] as bool? ?? true,
         lastScan: j['lastScan'] == null
             ? null

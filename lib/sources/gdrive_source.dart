@@ -226,4 +226,71 @@ class GDriveSource implements MusicSource {
     final r = await _get(_media(id));
     return r.statusCode == 200 ? r.bodyBytes : null;
   }
+
+  /// Tách Folder ID từ URL chia sẻ Google Drive hoặc chuỗi ID thuần.
+  static String extractFolderId(String input) {
+    final trimmed = input.trim();
+    if (trimmed.isEmpty) return '';
+    final folderMatch =
+        RegExp(r'/folders/([a-zA-Z0-9_-]+)').firstMatch(trimmed);
+    if (folderMatch != null) return folderMatch.group(1)!;
+    final idMatch = RegExp(r'[?&]id=([a-zA-Z0-9_-]+)').firstMatch(trimmed);
+    if (idMatch != null) return idMatch.group(1)!;
+    if (RegExp(r'^[a-zA-Z0-9_-]{10,}$').hasMatch(trimmed)) return trimmed;
+    return '';
+  }
+
+  /// Kiểm tra kết nối tới thư mục Google Drive công khai bằng API Key.
+  static Future<({String folderName, int itemCount})> testPublicFolder(
+      String folderId, String apiKey) async {
+    final cleanId = extractFolderId(folderId);
+    final cleanKey = apiKey.trim();
+    if (cleanId.isEmpty) {
+      throw SourceException('Link hoặc Folder ID Google Drive không hợp lệ');
+    }
+    if (cleanKey.isEmpty) {
+      throw SourceException('Chưa có Google API Key');
+    }
+    final client = http.Client();
+    try {
+      final metaUrl = Uri.parse('$_api/files/$cleanId').replace(queryParameters: {
+        'fields': 'id,name,mimeType',
+        'supportsAllDrives': 'true',
+        'key': cleanKey,
+      });
+      final metaRes =
+          await client.get(metaUrl).timeout(const Duration(seconds: 15));
+      if (metaRes.statusCode != 200) {
+        throw SourceException(
+          'Không truy cập được thư mục (${metaRes.statusCode}): ${_extractError(metaRes.body)}',
+        );
+      }
+      final meta = jsonDecode(metaRes.body) as Map<String, dynamic>;
+      if (meta['mimeType'] != folderMime) {
+        throw SourceException('Liên kết không phải là thư mục Google Drive');
+      }
+      final name = (meta['name'] as String?)?.trim() ?? 'Google Drive';
+
+      final listUrl = Uri.parse('$_api/files').replace(queryParameters: {
+        'q': "'$cleanId' in parents and trashed=false",
+        'fields': 'files(id)',
+        'pageSize': '100',
+        'supportsAllDrives': 'true',
+        'includeItemsFromAllDrives': 'true',
+        'key': cleanKey,
+      });
+      final listRes =
+          await client.get(listUrl).timeout(const Duration(seconds: 15));
+      if (listRes.statusCode != 200) {
+        throw SourceException(
+          'Không đọc được danh sách file (${listRes.statusCode}): ${_extractError(listRes.body)}',
+        );
+      }
+      final files =
+          ((jsonDecode(listRes.body) as Map<String, dynamic>)['files'] as List);
+      return (folderName: name, itemCount: files.length);
+    } finally {
+      client.close();
+    }
+  }
 }

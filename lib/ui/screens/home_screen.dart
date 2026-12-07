@@ -329,7 +329,7 @@ class _EmptyOnboarding extends StatelessWidget {
                   ),
                   const SizedBox(height: 8),
                   Text(
-                    'Kết nối trực tiếp tới NAS (SMB2/3 qua IP hoặc domain như abc.name.vn) hoặc Google Drive cá nhân để nghe nhạc không cần tải trước.',
+                    'Kết nối trực tiếp tới NAS (SMB2/3 qua IP hoặc domain như abc.name.vn) hoặc Google Drive (Link thư mục / API Key) để nghe nhạc không cần tải trước.',
                     textAlign: TextAlign.center,
                     style: TextStyle(
                         color: scheme.onSurfaceVariant, height: 1.45),

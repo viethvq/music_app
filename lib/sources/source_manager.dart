@@ -42,6 +42,15 @@ class SourceManager extends ChangeNotifier {
     await _save(c);
   }
 
+  Future<void> addOrUpdatePublicDrive(SourceConfig c, String? apiKey) async {
+    final clean = (apiKey ?? '').trim();
+    await SecureStore.instance.write(
+      SecureStore.driveApiKey(c.id),
+      clean.isEmpty ? null : clean,
+    );
+    await _save(c);
+  }
+
   Future<List<SourceConfig>> ensureBuiltInPublicDrives() async {
     final entries = BuiltInPublicDrive.entries;
     if (entries.isEmpty) return const [];
@@ -105,6 +114,7 @@ class SourceManager extends ChangeNotifier {
     _repo.deleteSource(id);
     await SecureStore.instance.delete(SecureStore.smbPasswordKey(id));
     await SecureStore.instance.delete(SecureStore.driveTokenKey(id));
+    await SecureStore.instance.delete(SecureStore.driveApiKey(id));
     notifyListeners();
   }
 
@@ -158,6 +168,18 @@ class SourceManager extends ChangeNotifier {
           throw SourceException('Nguồn nhạc mặc định chưa được cấu hình');
         }
         s = GDriveSource.publicApiKey(startConfig, entry.apiKey);
+      } else if (startConfig.drivePublicApi) {
+        final customKey =
+            (await SecureStore.instance.read(SecureStore.driveApiKey(id)) ?? '')
+                .trim();
+        final key = customKey.isNotEmpty
+            ? customKey
+            : BuiltInPublicDrive.defaultApiKey;
+        if (key.isEmpty) {
+          throw SourceException('Chưa có Google API Key cho nguồn Drive này',
+              isAuth: true);
+        }
+        s = GDriveSource.publicApiKey(startConfig, key);
       } else {
         final tokens = await DriveAuth.loadTokens(id);
         if (tokens == null) {

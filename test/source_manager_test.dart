@@ -4,6 +4,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:music_app/data/library_repository.dart';
 import 'package:music_app/data/models.dart';
 import 'package:music_app/sources/gdrive_auth.dart';
+import 'package:music_app/sources/gdrive_source.dart';
 import 'package:music_app/sources/music_source.dart';
 import 'package:music_app/sources/source_manager.dart';
 
@@ -80,5 +81,28 @@ void main() {
       ).isBuiltInPublicDrive,
       isFalse,
     );
+  });
+
+  test('GDriveSource.extractFolderId tách đúng ID từ URL và chuỗi thuần', () {
+    expect(
+      GDriveSource.extractFolderId(
+          'https://drive.google.com/drive/folders/1AbCdEfGhIjKlMnOpQrStUvWxYz12345?usp=sharing'),
+      '1AbCdEfGhIjKlMnOpQrStUvWxYz12345',
+    );
+    expect(
+      GDriveSource.extractFolderId(
+          'https://drive.google.com/drive/u/0/folders/1-ZyXwVuTsRqPoNmLkJiHgFeDcBa9876'),
+      '1-ZyXwVuTsRqPoNmLkJiHgFeDcBa9876',
+    );
+    expect(
+      GDriveSource.extractFolderId(
+          'https://drive.google.com/open?id=1-ZyXwVuTsRqPoNmLkJiHgFeDcBa9876'),
+      '1-ZyXwVuTsRqPoNmLkJiHgFeDcBa9876',
+    );
+    expect(
+      GDriveSource.extractFolderId('  1AbCdEfGhIjKlMnOpQrStUvWxYz12345  '),
+      '1AbCdEfGhIjKlMnOpQrStUvWxYz12345',
+    );
+    expect(GDriveSource.extractFolderId('https://example.com/abc'), '');
   });
 }
