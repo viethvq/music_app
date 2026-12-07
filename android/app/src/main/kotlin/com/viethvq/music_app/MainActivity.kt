@@ -1,4 +1,4 @@
-package com.auroramusic.music_app
+package com.viethvq.music_app
 
 import io.flutter.embedding.android.FlutterActivity
 

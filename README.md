@@ -7,7 +7,7 @@
 ## Tính năng chính
 
 - **Kho nhạc Google Drive công khai mặc định:** Nhúng sẵn danh sách kho nhạc khi build; hỗ trợ nhiều kho cùng lúc, tự khởi tạo và tự quét tuần tự khi mở ứng dụng lần đầu để nghe ngay không cần đăng nhập.
-- **Google Drive cá nhân (OAuth 2.0 PKCE):** Hỗ trợ nhúng sẵn OAuth Client để đăng nhập 1 chạm trên Windows và Android (qua loopback `127.0.0.1`), chọn nhiều thư mục nhạc (bao gồm cả *Được chia sẻ*).
+- **Google Drive công khai theo Link/API Key:** Cho phép người dùng tự thêm kho Drive chia sẻ bất kỳ chỉ với Link/Folder ID và API Key (hoặc dùng luôn API Key mặc định của app), không cần đăng nhập Google.
 - **Kết nối NAS SMB2/SMB3 (`dart_smb2` / `libsmb2`):** Hỗ trợ IP/hostname LAN, **domain public** (ví dụ `abc.name.vn`), cổng NAT tuỳ chỉnh, bắt buộc mã hoá SMB3 (`AES-GCM`/`AES-CCM`), tự động kết nối lại; không sử dụng SMBv1.
 - **Phát nhạc chất lượng cao (`media_kit` / `libmpv`):** Hỗ trợ `MP3`, `FLAC`, `M4A`, `MP4`, `AAC`, `ALAC`, `OGG`, `OGA`, `Opus`, `WAV`, `AIF`, `AIFF`, `WMA`, `APE`, `WV`, `DSF`, `DFF`, `MKA`, `WebM`; tua bài mượt qua proxy HTTP Range cục bộ và lưu cache tự động.
 - **Thư viện thông minh:** Đọc metadata từng phần (`TagReader` cho ID3v1/v2, FLAC, Vorbis/Opus, MP4/M4A, WAV, DSF — không tải cả file); tìm kiếm tiếng Việt không dấu; duyệt theo Album, Nghệ sĩ, Bài hát, Thể loại, Thư mục, Playlist (kéo thả sắp xếp), Yêu thích, Ngoại tuyến.
@@ -33,7 +33,7 @@ PlayerController (media_kit + 10-band EQ + ReplayGain + audio_service)
 | Thư mục / File | Vai trò chính |
 | --- | --- |
 | `lib/main.dart`, `lib/app.dart` | Khởi tạo toàn bộ service, tự tạo/cập nhật các kho Drive công khai mặc định và quét nền lúc khởi động. |
-| `lib/core/` | `utils.dart` (tìm kiếm tiếng Việt không dấu, nhận diện đuôi âm thanh, định dạng), `app_log.dart` (ghi log vào `<supportDir>/aurora.log`). |
+| `lib/core/` | `utils.dart` (tìm kiếm tiếng Việt không dấu, nhận diện đuôi âm thanh, định dạng), `app_log.dart` (ghi log vào `<supportDir>/viethvq_music.log`). |
 | `lib/data/` | `models.dart` (`SourceConfig`, `Track`, `Album`, `Artist`, `Playlist`, `PlayRepeatMode`), `database.dart` (SQLite WAL), `library_repository.dart`. |
 | `lib/sources/` | `music_source.dart`, `smb_source.dart` (`Smb2Pool`), `gdrive_auth.dart` (OAuth 2.0 PKCE + `BuiltInPublicDrive`), `gdrive_source.dart`, `source_manager.dart`. |
 | `lib/scanner/` | `tag_reader.dart` (partial-read metadata & ảnh bìa), `library_scanner.dart`. |
@@ -93,19 +93,15 @@ Phù hợp khi chia sẻ app cho người khác dùng chung các thư mục nh�
 | Upload thêm bài hát / album vào kho **đã có sẵn** trong app | **Không** — người dùng chỉ cần bấm **Quét lại** trong mục **Nguồn NAS / Drive**. |
 | Thêm **kho Drive mới**, đổi tên kho, đổi `folder_id` hoặc `api_key` | **Có** — cập nhật `packaging/gdrive_public.json` rồi chạy lại `.\build_release.ps1`. |
 
-### 2.2. Thêm & nhúng Google Drive cá nhân (OAuth 2.0)
+### 2.2. Thêm kho Google Drive trực tiếp trong ứng dụng (Link/Folder ID + API Key)
 
-Giúp người dùng bấm **Đăng nhập Google** trực tiếp để nghe từ Drive riêng của chính họ:
+Người dùng cuối có thể tự thêm thư mục Google Drive chia sẻ công khai ngay trong ứng dụng mà **không cần đăng nhập Google**:
 
-1. Truy cập [Google Cloud Console](https://console.cloud.google.com/) -> tạo Project mới -> bật **Google Drive API**.
-2. Vào **Google Auth Platform -> Branding**: điền **App name**, **User support email**, **Application home page**, **Application privacy policy link**, thêm domain tương ứng vào **Authorized domains** và **Developer contact information** -> **Save**.
-3. Vào **Audience**:
-   - Bấm **Publish app** để tài khoản bất kỳ đều đăng nhập được và token không hết hạn sau 7 ngày *(khuyên dùng)*; hoặc thêm Gmail cụ thể vào **Test users** *(token hết hạn sau 7 ngày)*.
-4. Vào **Clients -> Create Client** (hoặc **Credentials -> Create OAuth client ID**):
-   - Application type: chọn **Desktop app** (chạy chung cho cả Windows và Android qua loopback `127.0.0.1`).
-5. **Hai cách sử dụng trong app:**
-   - **Nhúng sẵn khi build (khuyên dùng):** tải file JSON OAuth Client từ Google Cloud và lưu thành `packaging/gdrive_oauth.json`. Khi build bằng `.\build_release.ps1`, Client ID/Secret tự động được nhúng vào app và giao diện sẽ ẩn khung cấu hình OAuth (chỉ hiện nút **Đăng nhập Google**, vẫn có tuỳ chọn *Tuỳ chỉnh OAuth Client (nâng cao)*).
-   - **Nhập trực tiếp trong app:** trong ViệtHVQ Music -> **Nguồn NAS / Drive -> Thêm Google Drive -> Tuỳ chỉnh OAuth Client (nâng cao)** -> điền Client ID & Client Secret -> bấm **Đăng nhập Google** -> chọn thư mục -> **Lưu**.
+1. Bật chia sẻ thư mục trên Google Drive ở chế độ **"Bất kỳ ai có đường liên kết -> Người xem"**.
+2. Trong ViệtHVQ Music -> **Nguồn NAS / Drive -> Thêm Google Drive**:
+   - Dán **Link thư mục** (hoặc **Folder ID**).
+   - Ở ô **Google API Key**: có thể **để trống để dùng luôn API Key mặc định của app**, hoặc nhập API Key riêng đã bật Google Drive API.
+   - Bấm **Kiểm tra** -> **Lưu**.
 
 ### 2.3. Thêm nguồn NAS (SMB2/SMB3 — LAN & Domain public)
 
@@ -180,7 +176,7 @@ Giúp người dùng bấm **Đăng nhập Google** trực tiếp để nghe t�
 | Cảnh báo *"Google chưa xác minh ứng dụng này"* | Bình thường với app cá nhân bật Production chưa kiểm định CASA. Bấm **Nâng cao** -> **Đi tới ... (không an toàn)** rồi **tích chọn ô cấp quyền đọc Google Drive**. |
 | `Lỗi Drive (403)` khi tải thư mục | Kiểm tra đã bật **Google Drive API** trong Google Cloud Project chưa, và nhớ tích ô cấp quyền đọc Drive khi đăng nhập. |
 | `Access to the path ... is denied` khi build Windows | Tiến trình `music_app.exe` trong `dist\windows-portable` đang chạy và khoá DLL. Đóng hoàn toàn ứng dụng rồi chạy lại `.\build_release.ps1`. |
-| Cần kiểm tra chi tiết lỗi SMB / quét thư viện | Mở app -> **Nguồn NAS / Drive -> Xem log** (hoặc mở file `aurora.log` trong thư mục dữ liệu ứng dụng). |
+| Cần kiểm tra chi tiết lỗi SMB / quét thư viện | Mở app -> **Nguồn NAS / Drive -> Xem log** (hoặc mở file `viethvq_music.log` trong `AppData\Roaming\VietHVQ\VietHVQMusic` trên Windows). |
 
 ---
 

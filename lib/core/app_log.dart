@@ -2,7 +2,7 @@ import 'dart:io';
 
 import 'package:path/path.dart' as p;
 
-/// Ghi log chẩn đoán đơn giản ra file `<supportDir>/aurora.log`.
+/// Ghi log chẩn đoán đơn giản ra file `<supportDir>/viethvq_music.log`.
 class AppLog {
   AppLog._();
 
@@ -13,7 +13,7 @@ class AppLog {
   static Future<void> init(Directory dir) async {
     try {
       await dir.create(recursive: true);
-      _file = File(p.join(dir.path, 'aurora.log'));
+      _file = File(p.join(dir.path, 'viethvq_music.log'));
       if (await _file!.exists() && await _file!.length() > 256 * 1024) {
         final lines = await _file!.readAsLines();
         final tail = lines.length > 300 ? lines.sublist(lines.length - 300) : lines;

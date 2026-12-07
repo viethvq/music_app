@@ -6,7 +6,7 @@ Tài liệu tham chiếu kiến trúc, quy ước kỹ thuật và quy trình ki
 
 ## 1. Tổng quan dự án
 
-- **Tên hiển thị:** ViệtHVQ Music (`package: music_app`, Android `applicationId: com.auroramusic.music_app`)
+- **Tên hiển thị:** ViệtHVQ Music (`package: music_app`, Android `applicationId: com.viethvq.music_app`)
 - **Mục tiêu:** Trình phát nhạc đa nền tảng (**Windows x64** & **Android**) hỗ trợ phát trực tiếp (stream qua HTTP Range proxy + cache đĩa) và tải offline từ:
   1. **NAS qua SMB2/SMB3** (IP LAN hoặc domain public + cổng NAT tuỳ chỉnh, hỗ trợ mã hoá SMB3; không hỗ trợ SMBv1).
   2. **Google Drive công khai mặc định** (chia sẻ công khai + API Key, tự khởi tạo và tự quét khi mở app không cần đăng nhập).
@@ -24,7 +24,7 @@ Tài liệu tham chiếu kiến trúc, quy ước kỹ thuật và quy trình ki
 | Thư mục / File | Vai trò chính |
 | --- | --- |
 | `lib/main.dart`, `lib/app.dart` | Khởi tạo toàn bộ service (`AppServices` truyền qua `AppScope`), seed các kho Drive mặc định và quét nền lúc khởi động. |
-| `lib/core/` | `utils.dart` (chuẩn hoá tìm kiếm tiếng Việt không dấu, định dạng thời lượng, nhận diện đuôi âm thanh), `app_log.dart` (ghi log vào `<supportDir>/aurora.log`). |
+| `lib/core/` | `utils.dart` (chuẩn hoá tìm kiếm tiếng Việt không dấu, định dạng thời lượng, nhận diện đuôi âm thanh), `app_log.dart` (ghi log vào `<supportDir>/viethvq_music.log`). |
 | `lib/data/` | `models.dart` (`SourceConfig`, `Track`, `Album`, `Artist`, `Playlist`, `PlayRepeatMode`), `database.dart` (SQLite WAL), `library_repository.dart`. |
 | `lib/sources/` | `music_source.dart` (interface `MusicSource`), `smb_source.dart` (`Smb2Pool` qua `dart_smb2`), `gdrive_auth.dart` (OAuth 2.0 PKCE + `DriveClientCredentials` + `BuiltInPublicDrive`), `gdrive_source.dart` (Drive API v3 chế độ OAuth & `publicApiKey`), `source_manager.dart`. |
 | `lib/scanner/` | `tag_reader.dart` (partial-read ID3v1/v2, FLAC, Vorbis/Opus, MP4/M4A, WAV, DSF), `library_scanner.dart`. |
@@ -58,8 +58,8 @@ Hai file JSON cục bộ trong `packaging/` đã được thêm vào `.gitignore
   - Không bao giờ viết `_pending[id] ??= _create(id).whenComplete(() => _pending.remove(id))` vì arrow function trả về chính `Future` vừa xoá khỏi map, làm `whenComplete` tự `await` chính nó vô hạn.
   - Luôn dùng block `{ ... }` trả về `void` và kiểm tra `if (identical(_pending[id], future)) _pending.remove(id);` (xem `lib/sources/source_manager.dart`).
 - **Không đổi định danh lưu trữ để tránh mất dữ liệu người dùng:**
-  - Giữ nguyên `applicationId = "com.auroramusic.music_app"` trong `android/app/build.gradle.kts`.
-  - Giữ nguyên `CompanyName` (`com.auroramusic`) và `ProductName` (`music_app`) trong `windows/runner/Runner.rc` để `path_provider` tiếp tục trỏ đúng `AppData\Roaming\com.auroramusic\music_app\library.db`.
+  - Giữ nguyên `applicationId = "com.viethvq.music_app"` trong `android/app/build.gradle.kts`.
+  - Giữ nguyên `CompanyName` (`VietHVQ`) và `ProductName` (`VietHVQMusic`) trong `windows/runner/Runner.rc` để `path_provider` tiếp tục trỏ đúng `AppData\Roaming\VietHVQ\VietHVQMusic\library.db`.
 - **Xử lý Unicode tiếng Việt trên Windows:**
   - Dùng Unicode escape `L"Vi\u1ec7tHVQ Music"` trong `windows/runner/main.cpp` để MSVC không lỗi codepage.
   - Giữ `DefaultDirName={autopf}\VietHVQ Music` (ASCII không dấu) trong `packaging/windows/aurora_music.iss` để tránh lỗi nạp DLL native từ thư mục cài đặt có dấu.

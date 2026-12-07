@@ -11,7 +11,7 @@ $root = Split-Path -Parent $MyInvocation.MyCommand.Path
 Set-Location $root
 
 # Sao luu cac file cau hinh hien co de tranh bi flutter create ghi de
-$backupDir = Join-Path $env:TEMP ('aurora_backup_' + [guid]::NewGuid().ToString('N'))
+$backupDir = Join-Path $env:TEMP ('viethvq_backup_' + [guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $backupDir | Out-Null
 $preserve = @('pubspec.yaml', 'analysis_options.yaml', '.gitignore', 'README.md')
 foreach ($f in $preserve) {
@@ -19,7 +19,7 @@ foreach ($f in $preserve) {
 }
 
 Write-Host 'Dang tao thu muc windows/ va android/...' -ForegroundColor Yellow
-flutter create --platforms=windows,android --org com.auroramusic --project-name music_app .
+flutter create --platforms=windows,android --org com.viethvq --project-name music_app .
 
 foreach ($f in $preserve) {
     $bak = Join-Path $backupDir $f

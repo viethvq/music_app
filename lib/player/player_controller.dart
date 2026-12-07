@@ -138,7 +138,7 @@ class PlayerController extends ChangeNotifier {
             return handler;
           },
           config: const AudioServiceConfig(
-            androidNotificationChannelId: 'com.auroramusic.channel.audio',
+            androidNotificationChannelId: 'com.viethvq.channel.audio',
             androidNotificationChannelName: 'ViệtHVQ Music',
             androidNotificationOngoing: false,
             androidStopForegroundOnPause: true,

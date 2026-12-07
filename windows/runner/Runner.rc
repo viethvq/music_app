@@ -89,13 +89,13 @@ BEGIN
     BEGIN
         BLOCK "040904e4"
         BEGIN
-            VALUE "CompanyName", "com.auroramusic" "\0"
+            VALUE "CompanyName", "VietHVQ" "\0"
             VALUE "FileDescription", "VietHVQ Music" "\0"
             VALUE "FileVersion", VERSION_AS_STRING "\0"
             VALUE "InternalName", "music_app" "\0"
-            VALUE "LegalCopyright", "Copyright (C) 2026 com.auroramusic. All rights reserved." "\0"
+            VALUE "LegalCopyright", "Copyright (C) 2026 VietHVQ. All rights reserved." "\0"
             VALUE "OriginalFilename", "music_app.exe" "\0"
-            VALUE "ProductName", "music_app" "\0"
+            VALUE "ProductName", "VietHVQMusic" "\0"
             VALUE "ProductVersion", VERSION_AS_STRING "\0"
         END
     END
