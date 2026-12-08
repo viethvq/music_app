@@ -15,6 +15,7 @@ import 'player/player_controller.dart';
 import 'player/stream_proxy.dart';
 import 'scanner/library_scanner.dart';
 import 'services/artwork_cache.dart';
+import 'services/battery_optimization.dart';
 import 'services/catalog_service.dart';
 import 'services/lyrics_service.dart';
 import 'services/settings_service.dart';
@@ -95,4 +96,12 @@ Future<void> main() async {
   }());
 
   runApp(AuroraApp(services: services));
+
+  if (BatteryOptimization.isSupported) {
+    unawaited(BatteryOptimization.getExitDiagnostics().then((lines) {
+      for (final line in lines) {
+        AppLog.write('DIAG', line);
+      }
+    }));
+  }
 }

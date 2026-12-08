@@ -33,7 +33,7 @@ class SettingsService extends ChangeNotifier {
   bool _eqEnabled = false;
   String _eqPreset = 'Phẳng';
   List<double> _eqBands = List<double>.filled(10, 0.0);
-  bool _replayGain = true;
+  bool _replayGain = false;
   double _playbackSpeed = 1.0;
   double _volume = 0.85;
   int _maxCacheMb = 1024;
@@ -80,7 +80,7 @@ class SettingsService extends ChangeNotifier {
         for (final v in bands) (v as num).toDouble().clamp(-12.0, 12.0),
       ];
     }
-    _replayGain = j['replayGain'] as bool? ?? true;
+    _replayGain = j['replayGain'] as bool? ?? false;
     _playbackSpeed =
         ((j['playbackSpeed'] as num?)?.toDouble() ?? 1.0).clamp(0.5, 2.0);
     _volume = ((j['volume'] as num?)?.toDouble() ?? 0.85).clamp(0.0, 1.0);

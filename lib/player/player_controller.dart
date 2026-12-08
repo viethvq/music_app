@@ -10,6 +10,7 @@ import '../core/app_log.dart';
 import '../data/library_repository.dart';
 import '../data/models.dart';
 import '../services/artwork_cache.dart';
+import '../services/battery_optimization.dart';
 import '../services/settings_service.dart';
 import 'audio_handler.dart';
 import 'stream_proxy.dart';
@@ -52,6 +53,9 @@ class PlayerController extends ChangeNotifier {
 
   bool _recordedPlayForCurrent = false;
   bool _loadingTrack = false;
+  bool _audioFocusHeld = false;
+  bool _playlistLoaded = false;
+  bool _bypassAudioFilters = false;
   int? _retryTrackId;
   int _retryCount = 0;
   Timer? _retryTimer;
@@ -84,14 +88,14 @@ class PlayerController extends ChangeNotifier {
 
   Future<void> init() async {
     _player = Player(
-      configuration: const PlayerConfiguration(
-        // Đủ chứa trọn 1 bài FLAC ~5-6 phút -> rớt mạng giữa bài vẫn phát tiếp.
-        bufferSize: 64 * 1024 * 1024,
+      configuration: PlayerConfiguration(
+        // Android dùng 24 MB để tránh bị LMK kill khi chạy nền; Windows dùng 64 MB.
+        bufferSize: Platform.isAndroid ? 24 * 1024 * 1024 : 64 * 1024 * 1024,
         title: 'ViệtHVQ Music',
       ),
     );
 
-    await _player.setVolume(_settings.volume * 100);
+    await _applyEffectiveVolume();
     await _player.setRate(_settings.playbackSpeed);
     await _configureNetwork();
 
@@ -122,9 +126,21 @@ class PlayerController extends ChangeNotifier {
       notifyListeners();
     }));
 
+    _subs.add(_player.stream.playlist.listen((pl) {
+      if (_loadingTrack || !_playlistLoaded) return;
+      if (pl.index >= 0 && pl.index < _queue.length && pl.index != _index) {
+        _onNativeTrackChanged(pl.index);
+      }
+    }));
+
     _subs.add(_player.stream.completed.listen((done) {
       if (done && !_loadingTrack) {
-        unawaited(_onTrackCompleted());
+        AppLog.write('PLAYER',
+            'playlist completed at index=$_index/${_queue.length} track=${currentTrack?.id}');
+        // Khi dùng Playlist native, completed chỉ bắn khi hết toàn bộ danh sách.
+        _position = Duration.zero;
+        _syncMediaSession();
+        notifyListeners();
       }
     }));
 
@@ -146,11 +162,17 @@ class PlayerController extends ChangeNotifier {
           config: const AudioServiceConfig(
             androidNotificationChannelId: 'com.viethvq.channel.audio',
             androidNotificationChannelName: 'ViệtHVQ Music',
-            androidNotificationOngoing: false,
-            androidStopForegroundOnPause: false,
+            androidNotificationOngoing: true,
+            androidStopForegroundOnPause: true,
           ),
         );
-      } catch (_) {}
+        _subs.add(AudioService.asyncError.listen((e) {
+          AppLog.write('AUDIO_SVC', 'asyncError: $e');
+        }));
+        AppLog.write('PLAYER', 'AudioService initialized');
+      } catch (e) {
+        AppLog.write('PLAYER', 'AudioService init failed: $e');
+      }
     }
 
     await applyAudioFilters();
@@ -179,6 +201,16 @@ class PlayerController extends ChangeNotifier {
       return;
     }
 
+    // Nếu libmpv trên Android không hỗ trợ lavfi filter (vd: khi bật EQ),
+    // tự bỏ filter và mở lại bài ngay thay vì chặn phát nhạc.
+    if (msg.toLowerCase().contains('audio filter') && !_bypassAudioFilters) {
+      _bypassAudioFilters = true;
+      AppLog.write('PLAYER',
+          'audio filter unsupported for track=${track.id}, falling back without af');
+      unawaited(_loadCurrent(autoPlay: true, isRetry: true));
+      return;
+    }
+
     final detail = _proxy.lastErrorFor(track.id);
     final isOpenFail = msg.contains('Failed to open') ||
         msg.contains('127.0.0.1') ||
@@ -200,12 +232,16 @@ class PlayerController extends ChangeNotifier {
         _retryTimer = null;
         if (currentTrack?.id == retryId && !_loadingTrack) {
           unawaited(_loadCurrent(autoPlay: true, isRetry: true));
+        } else {
+          _syncMediaSession();
         }
       });
+      _syncMediaSession();
       return;
     }
 
     _error = _friendlyError(msg, detail);
+    _syncMediaSession();
     notifyListeners();
   }
 
@@ -253,13 +289,48 @@ class PlayerController extends ChangeNotifier {
     }
   }
 
-  Future<void> _onTrackCompleted() async {
-    if (_repeat == PlayRepeatMode.one && currentTrack != null) {
-      await seek(Duration.zero);
-      await play();
-      return;
-    }
-    await next(auto: true);
+  void _onNativeTrackChanged(int newIndex) {
+    _index = newIndex;
+    final track = currentTrack;
+    if (track == null) return;
+    _error = null;
+    _bypassAudioFilters = false;
+    _retryTimer?.cancel();
+    _retryTimer = null;
+    _retryTrackId = track.id;
+    _retryCount = 0;
+    _prefetchedNextId = null;
+    _position = Duration.zero;
+    _duration = track.duration;
+    _recordedPlayForCurrent = false;
+    _proxy.clearError(track.id);
+    AppLog.write('PLAYER', 'native advance -> index=$_index track=${track.id}');
+    unawaited(applyAudioFilters());
+    unawaited(_updateAccentColor(track.coverKey));
+    _syncMediaSession();
+    notifyListeners();
+  }
+
+  PlaylistMode get _nativePlaylistMode => switch (_repeat) {
+        PlayRepeatMode.off => PlaylistMode.none,
+        PlayRepeatMode.all => PlaylistMode.loop,
+        PlayRepeatMode.one => PlaylistMode.single,
+      };
+
+  Future<void> _syncPlaylistMode() async {
+    try {
+      await _player.setPlaylistMode(_nativePlaylistMode);
+    } catch (_) {}
+  }
+
+  Future<void> _insertNativeMedia(Track track, int insertAt) async {
+    try {
+      await _player.add(Media(_proxy.urlFor(track).toString()));
+      final last = _queue.length - 1;
+      if (insertAt < last) {
+        await _player.move(last, insertAt);
+      }
+    } catch (_) {}
   }
 
   // ------------------------------------------------------------ queue & play
@@ -297,6 +368,9 @@ class PlayerController extends ChangeNotifier {
     _queue.insert(insertAt, track);
     _originalQueue.add(track);
     _prefetchedNextId = null;
+    if (_playlistLoaded) {
+      unawaited(_insertNativeMedia(track, insertAt));
+    }
     notifyListeners();
   }
 
@@ -309,6 +383,11 @@ class PlayerController extends ChangeNotifier {
     _queue.addAll(tracks);
     _originalQueue.addAll(tracks);
     _prefetchedNextId = null;
+    if (_playlistLoaded) {
+      for (final t in tracks) {
+        unawaited(_player.add(Media(_proxy.urlFor(t).toString())));
+      }
+    }
     notifyListeners();
   }
 
@@ -325,9 +404,12 @@ class PlayerController extends ChangeNotifier {
     }
     if (index < _index) {
       _index--;
+      if (_playlistLoaded) unawaited(_player.remove(index));
     } else if (index == _index) {
       if (_index >= _queue.length) _index = _queue.length - 1;
       unawaited(_loadCurrent(autoPlay: _playing));
+    } else if (_playlistLoaded) {
+      unawaited(_player.remove(index));
     }
     notifyListeners();
   }
@@ -343,13 +425,16 @@ class PlayerController extends ChangeNotifier {
       _index = _queue.indexOf(current);
     }
     _prefetchedNextId = null;
+    if (_playlistLoaded) {
+      unawaited(_player.move(oldIndex, newIndex));
+    }
     notifyListeners();
   }
 
   Future<void> jumpTo(int index) async {
     if (index < 0 || index >= _queue.length) return;
     _index = index;
-    await _loadCurrent(autoPlay: true);
+    await _loadCurrent(autoPlay: true, jumpOnly: true);
   }
 
   Future<void> clearQueue() async {
@@ -359,13 +444,19 @@ class PlayerController extends ChangeNotifier {
     await stop();
   }
 
-  Future<void> _loadCurrent({required bool autoPlay, bool isRetry = false}) async {
+  Future<void> _loadCurrent({
+    required bool autoPlay,
+    bool isRetry = false,
+    bool jumpOnly = false,
+  }) async {
     final track = currentTrack;
     if (track == null) return;
     _loadingTrack = true;
     _prefetchedNextId = null;
+    final hadError = _error != null;
     if (!isRetry) {
       _error = null;
+      _bypassAudioFilters = false;
       _retryTimer?.cancel();
       _retryTimer = null;
       _retryTrackId = track.id;
@@ -382,8 +473,19 @@ class PlayerController extends ChangeNotifier {
 
     try {
       await applyAudioFilters();
-      final url = _proxy.urlFor(track).toString();
-      await _player.open(Media(url), play: autoPlay);
+      AppLog.write('PLAYER',
+          'load index=$_index/${_queue.length} track=${track.id} jump=$jumpOnly retry=$isRetry');
+      if (jumpOnly && _playlistLoaded && !hadError && !isRetry) {
+        await _player.jump(_index);
+        if (autoPlay) await _player.play();
+      } else {
+        final medias = [
+          for (final t in _queue) Media(_proxy.urlFor(t).toString()),
+        ];
+        await _player.open(Playlist(medias, index: _index), play: autoPlay);
+        _playlistLoaded = true;
+        await _syncPlaylistMode();
+      }
       await _player.setRate(_settings.playbackSpeed);
       _syncMediaSession();
     } catch (e) {
@@ -447,6 +549,7 @@ class PlayerController extends ChangeNotifier {
   Future<void> stop() async {
     _retryTimer?.cancel();
     _retryTimer = null;
+    _playlistLoaded = false;
     await _player.stop();
     _playing = false;
     _position = Duration.zero;
@@ -458,10 +561,10 @@ class PlayerController extends ChangeNotifier {
     if (_queue.isEmpty) return;
     if (_index + 1 < _queue.length) {
       _index++;
-      await _loadCurrent(autoPlay: true);
+      await _loadCurrent(autoPlay: true, jumpOnly: true);
     } else if (_repeat == PlayRepeatMode.all) {
       _index = 0;
-      await _loadCurrent(autoPlay: true);
+      await _loadCurrent(autoPlay: true, jumpOnly: true);
     } else if (auto) {
       await _player.pause();
       await _player.seek(Duration.zero);
@@ -478,10 +581,10 @@ class PlayerController extends ChangeNotifier {
     }
     if (_index - 1 >= 0) {
       _index--;
-      await _loadCurrent(autoPlay: true);
+      await _loadCurrent(autoPlay: true, jumpOnly: true);
     } else if (_repeat == PlayRepeatMode.all) {
       _index = _queue.length - 1;
-      await _loadCurrent(autoPlay: true);
+      await _loadCurrent(autoPlay: true, jumpOnly: true);
     } else {
       await seek(Duration.zero);
     }
@@ -499,14 +602,31 @@ class PlayerController extends ChangeNotifier {
     final clamped = v.clamp(0.0, 1.0);
     _muted = clamped == 0;
     _settings.setVolume(clamped);
-    await _player.setVolume(clamped * 100);
+    await _applyEffectiveVolume();
     notifyListeners();
   }
 
   Future<void> toggleMute() async {
     _muted = !_muted;
-    await _player.setVolume(_muted ? 0 : _settings.volume * 100);
+    await _applyEffectiveVolume();
     notifyListeners();
+  }
+
+  /// Tính âm lượng thực tế (áp dụng ReplayGain trực tiếp không qua lavfi
+  /// để tránh lỗi "Audio filter initialization failed" trên Android).
+  Future<void> _applyEffectiveVolume() async {
+    if (_muted) {
+      await _player.setVolume(0);
+      return;
+    }
+    var scale = 1.0;
+    final gain = currentTrack?.trackGain;
+    if (_settings.replayGain && gain != null && gain.abs() >= 0.1) {
+      final clamped = gain.clamp(-18.0, 12.0);
+      scale = pow(10.0, clamped / 20.0).toDouble();
+    }
+    final effective = (_settings.volume * 100.0 * scale).clamp(0.0, 100.0);
+    await _player.setVolume(effective);
   }
 
   void toggleShuffle() {
@@ -525,6 +645,16 @@ class PlayerController extends ChangeNotifier {
       }
     }
     _prefetchedNextId = null;
+    if (_playlistLoaded && _queue.isNotEmpty) {
+      final resumePos = _position;
+      final wasPlaying = _playing;
+      unawaited(() async {
+        await _loadCurrent(autoPlay: wasPlaying);
+        if (resumePos > const Duration(seconds: 1)) {
+          await seek(resumePos);
+        }
+      }());
+    }
     notifyListeners();
   }
 
@@ -535,6 +665,7 @@ class PlayerController extends ChangeNotifier {
       PlayRepeatMode.one => PlayRepeatMode.off,
     };
     _prefetchedNextId = null;
+    unawaited(_syncPlaylistMode());
     notifyListeners();
   }
 
@@ -544,14 +675,16 @@ class PlayerController extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// Áp dụng Equalizer 10-band và ReplayGain trực tiếp lên pipeline libmpv.
+  /// Áp dụng Equalizer 10-band (lavfi) và ReplayGain (qua volume) lên libmpv.
   Future<void> applyAudioFilters() async {
+    await _applyEffectiveVolume();
+
     final platform = _player.platform;
     if (platform is! NativePlayer) return;
 
     final filters = <String>[];
 
-    if (_settings.eqEnabled) {
+    if (_settings.eqEnabled && !_bypassAudioFilters) {
       final bands = _settings.eqBands;
       for (var i = 0; i < SettingsService.eqFrequencies.length; i++) {
         final g = bands[i];
@@ -560,12 +693,6 @@ class PlayerController extends ChangeNotifier {
           filters.add('equalizer=f=$freq:t=q:w=1.4:g=${g.toStringAsFixed(1)}');
         }
       }
-    }
-
-    final gain = currentTrack?.trackGain;
-    if (_settings.replayGain && gain != null && gain.abs() >= 0.1) {
-      final clamped = gain.clamp(-18.0, 12.0);
-      filters.add('volume=${clamped.toStringAsFixed(2)}dB');
     }
 
     final af = filters.isEmpty ? '' : 'lavfi=[${filters.join(',')}]';
@@ -617,9 +744,14 @@ class PlayerController extends ChangeNotifier {
 
   void _syncMediaSession() {
     final t = currentTrack;
+    final active = _playing || _loadingTrack || _retryTimer != null;
+    if (_audioFocusHeld != active) {
+      _audioFocusHeld = active;
+      unawaited(BatteryOptimization.setAudioFocus(active));
+    }
     _audioHandler?.syncState(
       track: t,
-      playing: _playing || _loadingTrack,
+      playing: active,
       buffering: _buffering,
       loading: _loadingTrack,
       position: _position,
@@ -632,6 +764,10 @@ class PlayerController extends ChangeNotifier {
   void dispose() {
     _sleepTimer?.cancel();
     _retryTimer?.cancel();
+    if (_audioFocusHeld) {
+      _audioFocusHeld = false;
+      unawaited(BatteryOptimization.setAudioFocus(false));
+    }
     for (final s in _subs) {
       unawaited(s.cancel());
     }

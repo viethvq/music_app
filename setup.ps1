@@ -93,24 +93,40 @@ if (Test-Path $manifestPath) {
     Write-Host 'Da cap nhat AndroidManifest.xml' -ForegroundColor Green
 }
 
-# 1b. MainActivity ke thua AudioServiceActivity + kenh tat toi uu pin
+# 1b. MainActivity ke thua AudioServiceActivity + kenh tat toi uu pin + AudioFocus + quyen thong bao
 $mainActivity = Join-Path $root 'android\app\src\main\kotlin\com\viethvq\music_app\MainActivity.kt'
-if ((Test-Path $mainActivity) -and ((Get-Content -Raw -Encoding UTF8 $mainActivity) -notmatch 'AudioServiceActivity')) {
+if ((Test-Path $mainActivity) -and ((Get-Content -Raw -Encoding UTF8 $mainActivity) -notmatch 'setAudioFocus')) {
     $kt = @'
 package com.viethvq.music_app
 
+import android.Manifest
 import android.annotation.SuppressLint
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.media.AudioAttributes
+import android.media.AudioFocusRequest
+import android.media.AudioManager
 import android.net.Uri
 import android.os.Build
+import android.os.Bundle
 import android.os.PowerManager
 import android.provider.Settings
+import androidx.core.app.ActivityCompat
+import androidx.core.content.ContextCompat
 import com.ryanheise.audioservice.AudioServiceActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 
 class MainActivity : AudioServiceActivity() {
+    private var focusRequest: AudioFocusRequest? = null
+    private val focusListener = AudioManager.OnAudioFocusChangeListener { }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        requestNotificationPermissionIfNeeded()
+    }
+
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, CHANNEL)
@@ -119,9 +135,67 @@ class MainActivity : AudioServiceActivity() {
                     "isIgnoringBatteryOptimizations" -> result.success(isIgnoring())
                     "requestIgnoreBatteryOptimizations" -> result.success(requestIgnore())
                     "openAppSettings" -> result.success(openAppSettings())
+                    "setAudioFocus" -> {
+                        val enabled = call.argument<Boolean>("enabled") ?: false
+                        result.success(setAudioFocus(enabled))
+                    }
                     else -> result.notImplemented()
                 }
             }
+    }
+
+    private fun requestNotificationPermissionIfNeeded() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
+        val granted = ContextCompat.checkSelfPermission(
+            this,
+            Manifest.permission.POST_NOTIFICATIONS
+        ) == PackageManager.PERMISSION_GRANTED
+        if (!granted) {
+            ActivityCompat.requestPermissions(
+                this,
+                arrayOf(Manifest.permission.POST_NOTIFICATIONS),
+                REQ_POST_NOTIFICATIONS
+            )
+        }
+    }
+
+    private fun setAudioFocus(enabled: Boolean): Boolean {
+        return try {
+            val am = applicationContext.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+            if (enabled) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    val req = focusRequest ?: AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+                        .setAudioAttributes(
+                            AudioAttributes.Builder()
+                                .setUsage(AudioAttributes.USAGE_MEDIA)
+                                .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                                .build()
+                        )
+                        .setWillPauseWhenDucked(false)
+                        .setOnAudioFocusChangeListener(focusListener)
+                        .build()
+                        .also { focusRequest = it }
+                    am.requestAudioFocus(req) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
+                } else {
+                    @Suppress("DEPRECATION")
+                    am.requestAudioFocus(
+                        focusListener,
+                        AudioManager.STREAM_MUSIC,
+                        AudioManager.AUDIOFOCUS_GAIN
+                    ) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
+                }
+            } else {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    focusRequest?.let { am.abandonAudioFocusRequest(it) }
+                } else {
+                    @Suppress("DEPRECATION")
+                    am.abandonAudioFocus(focusListener)
+                }
+                true
+            }
+        } catch (_: Exception) {
+            false
+        }
     }
 
     private fun isIgnoring(): Boolean {
@@ -158,11 +232,25 @@ class MainActivity : AudioServiceActivity() {
 
     companion object {
         private const val CHANNEL = "com.viethvq.music_app/battery"
+        private const val REQ_POST_NOTIFICATIONS = 1001
     }
 }
 '@
     Set-Content -Encoding UTF8 -Path $mainActivity -Value $kt
     Write-Host 'Da cap nhat MainActivity.kt' -ForegroundColor Green
+}
+
+# 1c. Giu icon dieu khien nhac cua audio_service khoi bi R8 shrinkResources xoa
+$keepXml = Join-Path $root 'android\app\src\main\res\raw\keep.xml'
+if (-not (Test-Path $keepXml)) {
+    New-Item -ItemType Directory -Force -Path (Split-Path -Parent $keepXml) | Out-Null
+    $keepContent = @'
+<?xml version="1.0" encoding="utf-8"?>
+<resources xmlns:tools="http://schemas.android.com/tools"
+    tools:keep="@drawable/audio_service_*,@mipmap/ic_launcher" />
+'@
+    Set-Content -Encoding UTF8 -Path $keepXml -Value $keepContent
+    Write-Host 'Da tao res/raw/keep.xml' -ForegroundColor Green
 }
 
 # 2. Patch minSdk >= 24 (yeu cau cua dart_smb2) va cau hinh ky release Android

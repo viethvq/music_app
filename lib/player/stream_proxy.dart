@@ -9,6 +9,7 @@ import '../core/utils.dart';
 import '../data/library_repository.dart';
 import '../data/models.dart';
 import '../services/settings_service.dart';
+import '../sources/music_source.dart';
 import '../sources/source_manager.dart';
 
 /// Proxy HTTP cục bộ (127.0.0.1) chuyển yêu cầu HTTP Range từ libmpv thành
@@ -60,7 +61,8 @@ class StreamProxy {
     try {
       final source = await _sources.get(track.sourceId);
       sink = partFile.openWrite();
-      await for (final chunk in source.openRead(track.ref, 0, total - 1)) {
+      await for (final chunk
+          in _openResumable(source, track.ref, 0, total - 1, total)) {
         sink.add(chunk);
         written += chunk.length;
       }
@@ -203,8 +205,8 @@ class StreamProxy {
 
       // 3. Stream trực tiếp từ NAS / Google Drive (mở luồng trước khi gửi header)
       final source = await _sources.get(activeTrack.sourceId);
-      final iter =
-          StreamIterator<List<int>>(source.openRead(activeTrack.ref, start, end));
+      final iter = StreamIterator<List<int>>(
+          _openResumable(source, activeTrack.ref, start, end, total));
 
       IOSink? sink;
       File? partFile;
@@ -286,6 +288,56 @@ class StreamProxy {
         }
         await res.close();
       } catch (_) {}
+    }
+  }
+
+  /// Mở luồng đọc có tự nối tiếp HTTP Range nếu nguồn đóng kết nối giữa chừng.
+  Stream<List<int>> _openResumable(
+      MusicSource source, String ref, int start, int end, int total) async* {
+    if (total <= 0 || end < start) {
+      yield* source.openRead(ref, start, end);
+      return;
+    }
+    var pos = start;
+    var resumes = 0;
+    while (pos <= end) {
+      var progressed = false;
+      try {
+        await for (final chunk in source.openRead(ref, pos, end)) {
+          if (chunk.isEmpty) continue;
+          final remaining = end - pos + 1;
+          final slice =
+              chunk.length <= remaining ? chunk : chunk.sublist(0, remaining);
+          pos += slice.length;
+          progressed = true;
+          yield slice;
+          if (pos > end) return;
+        }
+        if (pos > end) return;
+        // Nguồn đóng luồng sớm trước khi đủ byte yêu cầu.
+        if (pos > start && resumes < 3) {
+          resumes++;
+          AppLog.write('PROXY',
+              'resuming premature EOF ref=$ref at $pos/$end (attempt $resumes/3)');
+          await Future<void>.delayed(Duration(milliseconds: 500 * resumes));
+          continue;
+        }
+        return;
+      } catch (e) {
+        final canResume = pos > start &&
+            resumes < 3 &&
+            (e is SocketException ||
+                e is HttpException ||
+                e is TimeoutException ||
+                (e is SourceException && e.isNetwork));
+        if (!canResume) rethrow;
+        resumes++;
+        if (progressed) {
+          AppLog.write('PROXY',
+              'resuming after drop ref=$ref at $pos/$end (attempt $resumes/3): $e');
+        }
+        await Future<void>.delayed(Duration(milliseconds: 500 * resumes));
+      }
     }
   }
 

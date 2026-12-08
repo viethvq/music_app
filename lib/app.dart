@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:flutter/material.dart';
 
 import 'data/database.dart';
@@ -80,7 +82,11 @@ class AuroraApp extends StatefulWidget {
 class _AuroraAppState extends State<AuroraApp> {
   @override
   void dispose() {
-    widget.services.dispose();
+    // Trên Android, Activity có thể bị hệ thống thu hồi trong lúc AudioService
+    // vẫn đang phát nhạc nền -> không tự huỷ Player & StreamProxy.
+    if (!Platform.isAndroid) {
+      widget.services.dispose();
+    }
     super.dispose();
   }
 

@@ -18,6 +18,7 @@ class _SettingsScreenState extends State<SettingsScreen>
   int _artBytes = 0;
   int _offlineBytes = 0;
   bool? _batteryIgnored;
+  bool? _notifEnabled;
 
   @override
   void initState() {
@@ -42,8 +43,16 @@ class _SettingsScreenState extends State<SettingsScreen>
 
   Future<void> _refreshBattery() async {
     if (!BatteryOptimization.isSupported) return;
-    final v = await BatteryOptimization.isIgnoring();
-    if (mounted) setState(() => _batteryIgnored = v);
+    final res = await Future.wait([
+      BatteryOptimization.isIgnoring(),
+      BatteryOptimization.areNotificationsEnabled(),
+    ]);
+    if (mounted) {
+      setState(() {
+        _batteryIgnored = res[0];
+        _notifEnabled = res[1];
+      });
+    }
   }
 
   Future<void> _refreshSizes() async {
@@ -139,7 +148,8 @@ class _SettingsScreenState extends State<SettingsScreen>
                     SwitchListTile(
                       contentPadding: EdgeInsets.zero,
                       title: const Text('ReplayGain'),
-                      subtitle: const Text('Cân bằng âm lượng giữa các bài'),
+                      subtitle: const Text(
+                          'Chỉ nên bật khi toàn bộ kho nhạc có thẻ ReplayGain đồng nhất'),
                       value: settings.replayGain,
                       onChanged: (v) {
                         settings.setReplayGain(v);
@@ -191,10 +201,32 @@ class _SettingsScreenState extends State<SettingsScreen>
                       ),
                       ListTile(
                         contentPadding: EdgeInsets.zero,
+                        leading: Icon(
+                          _notifEnabled == true
+                              ? Icons.notifications_active_rounded
+                              : Icons.notifications_off_rounded,
+                          color: _notifEnabled == true
+                              ? scheme.primary
+                              : scheme.error,
+                        ),
+                        title: const Text('Thông báo điều khiển nhạc nền'),
+                        subtitle: Text(_notifEnabled == true
+                            ? 'Đã bật – hiện trình phát trên thanh thông báo'
+                            : 'Đang tắt – bắt buộc bật để Android không đóng app sau 20 phút'),
+                        trailing: _notifEnabled == true
+                            ? null
+                            : FilledButton.tonal(
+                                onPressed:
+                                    BatteryOptimization.openNotificationSettings,
+                                child: const Text('Bật'),
+                              ),
+                      ),
+                      ListTile(
+                        contentPadding: EdgeInsets.zero,
                         leading: const Icon(Icons.settings_applications_rounded),
                         title: const Text('Mở cài đặt ứng dụng'),
                         subtitle: const Text(
-                            'MIUI/HyperOS: Tiết kiệm pin → Không giới hạn, bật Tự khởi động'),
+                            'Samsung: Pin → Không hạn chế · Thêm vào Ứng dụng không bao giờ ngủ'),
                         trailing: const Icon(Icons.open_in_new_rounded),
                         onTap: BatteryOptimization.openAppSettings,
                       ),
