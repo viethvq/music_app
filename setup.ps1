@@ -42,9 +42,11 @@ if (Test-Path $manifestPath) {
 
     $perms = @(
         '<uses-permission android:name="android.permission.INTERNET"/>',
+        '<uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>',
         '<uses-permission android:name="android.permission.WAKE_LOCK"/>',
         '<uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>',
-        '<uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK"/>'
+        '<uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK"/>',
+        '<uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>'
     )
     $missingPerms = ($perms | Where-Object { $xml -notmatch [regex]::Escape($_) }) -join "`n    "
     if ($missingPerms) {

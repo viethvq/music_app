@@ -105,4 +105,12 @@ void main() {
     );
     expect(GDriveSource.extractFolderId('https://example.com/abc'), '');
   });
+
+  test('GDriveSource.sanitizeError che API key trong thông báo lỗi', () {
+    const raw =
+        'ClientException: Failed host lookup, uri=https://www.googleapis.com/drive/v3/files?q=abc&key=SECRET_KEY_12345';
+    final clean = GDriveSource.sanitizeError(raw);
+    expect(clean.contains('SECRET_KEY_12345'), isFalse);
+    expect(clean, contains('key=***'));
+  });
 }

@@ -15,6 +15,7 @@ class AuroraAudioHandler extends BaseAudioHandler with SeekHandler {
 
   int? _lastTrackId;
   int _lastDurationMs = -1;
+  String? _lastArtPath;
 
   @override
   Future<void> play() async => onPlay?.call();
@@ -41,6 +42,7 @@ class AuroraAudioHandler extends BaseAudioHandler with SeekHandler {
     required Track? track,
     required bool playing,
     required bool buffering,
+    bool loading = false,
     required Duration position,
     required Duration duration,
     required File? artFile,
@@ -54,16 +56,20 @@ class AuroraAudioHandler extends BaseAudioHandler with SeekHandler {
     }
 
     final durMs = duration.inMilliseconds;
-    if (_lastTrackId != track.id || _lastDurationMs != durMs) {
+    final artPath = artFile?.path;
+    if (_lastTrackId != track.id ||
+        _lastDurationMs != durMs ||
+        _lastArtPath != artPath) {
       _lastTrackId = track.id;
       _lastDurationMs = durMs;
+      _lastArtPath = artPath;
       mediaItem.add(MediaItem(
         id: '${track.id}',
         title: track.title,
         artist: track.displayArtist,
         album: track.displayAlbum,
         duration: duration > Duration.zero ? duration : track.duration,
-        artUri: artFile != null ? Uri.file(artFile.path) : null,
+        artUri: artPath != null ? Uri.file(artPath) : null,
       ));
     }
 
@@ -80,9 +86,11 @@ class AuroraAudioHandler extends BaseAudioHandler with SeekHandler {
         MediaAction.seekBackward,
       },
       androidCompactActionIndices: const [0, 1, 2],
-      processingState: buffering
-          ? AudioProcessingState.buffering
-          : AudioProcessingState.ready,
+      processingState: loading
+          ? AudioProcessingState.loading
+          : (buffering
+              ? AudioProcessingState.buffering
+              : AudioProcessingState.ready),
       playing: playing,
       updatePosition: position,
     ));

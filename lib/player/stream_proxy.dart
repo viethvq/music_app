@@ -4,6 +4,7 @@ import 'dart:math' as math;
 
 import 'package:path/path.dart' as p;
 
+import '../core/app_log.dart';
 import '../core/utils.dart';
 import '../data/library_repository.dart';
 import '../data/models.dart';
@@ -23,8 +24,67 @@ class StreamProxy {
   HttpServer? _server;
   late final String _token;
   final Set<int> _caching = {};
+  final Map<int, String> _lastErrors = {};
 
   int get port => _server?.port ?? 0;
+  String? lastErrorFor(int trackId) => _lastErrors[trackId];
+  void clearError(int trackId) => _lastErrors.remove(trackId);
+
+  bool isCached(Track track) {
+    if (track.offlinePath != null && File(track.offlinePath!).existsSync()) {
+      return true;
+    }
+    if (track.size <= 0) return false;
+    final cacheFile = File(p.join(cacheDir.path, '${track.id}.cache'));
+    return cacheFile.existsSync() && cacheFile.lengthSync() == track.size;
+  }
+
+  /// Tải ngầm trước bài hát kế tiếp vào cache đĩa khi bài hiện tại đang phát
+  /// (tránh rớt mạng / DNS khi chuyển bài lúc tắt màn hình trên Android).
+  Future<void> prefetch(Track track) async {
+    final total = track.size;
+    if (total <= 0 ||
+        total > 150 * 1024 * 1024 ||
+        _settings.maxCacheMb <= 0 ||
+        isCached(track)) {
+      return;
+    }
+    if (!_caching.add(track.id)) return;
+
+    final cacheFile = File(p.join(cacheDir.path, '${track.id}.cache'));
+    final partFile = File(p.join(cacheDir.path, '${track.id}.part'));
+    IOSink? sink;
+    var written = 0;
+
+    try {
+      final source = await _sources.get(track.sourceId);
+      sink = partFile.openWrite();
+      await for (final chunk in source.openRead(track.ref, 0, total - 1)) {
+        sink.add(chunk);
+        written += chunk.length;
+      }
+      await sink.flush();
+      await sink.close();
+      sink = null;
+      if (written == total) {
+        if (await cacheFile.exists()) await cacheFile.delete();
+        await partFile.rename(cacheFile.path);
+        unawaited(_evictCache());
+      } else if (await partFile.exists()) {
+        await partFile.delete();
+      }
+    } catch (e) {
+      AppLog.write('PROXY', 'prefetch error track=${track.id}: $e');
+      try {
+        await sink?.close();
+      } catch (_) {}
+      try {
+        if (await partFile.exists()) await partFile.delete();
+      } catch (_) {}
+    } finally {
+      _caching.remove(track.id);
+    }
+  }
 
   Future<void> start() async {
     if (_server != null) return;
@@ -43,6 +103,11 @@ class StreamProxy {
 
   Future<void> _handle(HttpRequest req) async {
     final res = req.response;
+    Track? track;
+    var start = 0;
+    var end = 0;
+    var headersCommitted = false;
+
     try {
       if (req.method != 'GET' && req.method != 'HEAD') {
         res.statusCode = HttpStatus.methodNotAllowed;
@@ -59,14 +124,15 @@ class StreamProxy {
       }
 
       final trackId = int.tryParse(segs[2]);
-      final track = trackId == null ? null : _repo.trackById(trackId);
+      track = trackId == null ? null : _repo.trackById(trackId);
       if (track == null) {
         res.statusCode = HttpStatus.notFound;
         await res.close();
         return;
       }
 
-      final total = track.size;
+      final activeTrack = track;
+      final total = activeTrack.size;
       final rangeHeader = req.headers.value(HttpHeaders.rangeHeader);
       final parsedRange = _parseRange(rangeHeader, total);
       if (rangeHeader != null && parsedRange == null && total > 0) {
@@ -77,74 +143,105 @@ class StreamProxy {
       }
 
       final isPartial = parsedRange != null && total > 0;
-      final start = isPartial ? parsedRange.$1 : 0;
-      final end = isPartial
+      start = isPartial ? parsedRange.$1 : 0;
+      end = isPartial
           ? parsedRange.$2
           : (total > 0 ? total - 1 : 0x7fffffffffff);
       final length = total > 0 ? (end - start + 1) : null;
 
-      res.bufferOutput = false;
-      res.statusCode = isPartial ? HttpStatus.partialContent : HttpStatus.ok;
-      res.headers.set(HttpHeaders.acceptRangesHeader, 'bytes');
-      res.headers.set(
-          HttpHeaders.contentTypeHeader, mimeForExtension(track.extension));
-      if (length != null) {
-        res.headers.contentLength = length;
-      }
-      if (isPartial) {
-        res.headers.set(
-            HttpHeaders.contentRangeHeader, 'bytes $start-$end/$total');
+      void writeSuccessHeaders() {
+        if (headersCommitted) return;
+        headersCommitted = true;
+        res.bufferOutput = false;
+        res.statusCode = isPartial ? HttpStatus.partialContent : HttpStatus.ok;
+        res.headers.set(HttpHeaders.acceptRangesHeader, 'bytes');
+        res.headers.set(HttpHeaders.contentTypeHeader,
+            mimeForExtension(activeTrack.extension));
+        if (length != null) {
+          res.headers.contentLength = length;
+        }
+        if (isPartial) {
+          res.headers.set(
+              HttpHeaders.contentRangeHeader, 'bytes $start-$end/$total');
+        }
       }
 
       if (req.method == 'HEAD') {
+        writeSuccessHeaders();
         await res.close();
         return;
       }
 
       // 1. Ưu tiên file đã tải ngoại tuyến
-      if (track.offlinePath != null) {
-        final f = File(track.offlinePath!);
+      if (activeTrack.offlinePath != null) {
+        final f = File(activeTrack.offlinePath!);
         if (await f.exists()) {
+          _lastErrors.remove(activeTrack.id);
+          writeSuccessHeaders();
           await _pipeFile(f, start, end, total, res);
           return;
         }
       }
 
       // 2. Ưu tiên file đã cache đầy đủ
-      final cacheFile = File(p.join(cacheDir.path, '${track.id}.cache'));
+      final cacheFile =
+          File(p.join(cacheDir.path, '${activeTrack.id}.cache'));
       if (total > 0 &&
           await cacheFile.exists() &&
           await cacheFile.length() == total) {
         unawaited(_touch(cacheFile));
+        _lastErrors.remove(activeTrack.id);
+        writeSuccessHeaders();
         await _pipeFile(cacheFile, start, end, total, res);
         return;
       }
 
-      // 3. Stream trực tiếp từ NAS / Google Drive
-      final source = await _sources.get(track.sourceId);
-      final shouldCache = start == 0 &&
-          total > 0 &&
-          end == total - 1 &&
-          total <= 150 * 1024 * 1024 &&
-          _caching.add(track.id);
+      // 3. Stream trực tiếp từ NAS / Google Drive (mở luồng trước khi gửi header)
+      final source = await _sources.get(activeTrack.sourceId);
+      final iter =
+          StreamIterator<List<int>>(source.openRead(activeTrack.ref, start, end));
 
       IOSink? sink;
       File? partFile;
       var completedAll = false;
-      if (shouldCache) {
-        partFile = File(p.join(cacheDir.path, '${track.id}.part'));
-        sink = partFile.openWrite();
-      }
-
       var written = 0;
+
       try {
-        await for (final chunk in source.openRead(track.ref, start, end)) {
-          sink?.add(chunk);
-          res.add(chunk);
-          written += chunk.length;
+        final hasFirst = await iter.moveNext();
+        _lastErrors.remove(activeTrack.id);
+        writeSuccessHeaders();
+
+        final shouldCache = start == 0 &&
+            total > 0 &&
+            end == total - 1 &&
+            total <= 150 * 1024 * 1024 &&
+            _caching.add(activeTrack.id);
+        if (shouldCache) {
+          partFile = File(p.join(cacheDir.path, '${activeTrack.id}.part'));
+          sink = partFile.openWrite();
+        }
+
+        if (hasFirst) {
+          var sinceFlush = 0;
+          var hasMore = true;
+          while (hasMore) {
+            final chunk = iter.current;
+            sink?.add(chunk);
+            res.add(chunk);
+            written += chunk.length;
+            sinceFlush += chunk.length;
+            if (sinceFlush >= 256 * 1024) {
+              await res.flush();
+              sinceFlush = 0;
+            }
+            hasMore = await iter.moveNext();
+          }
         }
         completedAll = total > 0 && written == (end - start + 1);
       } finally {
+        try {
+          await iter.cancel();
+        } catch (_) {}
         if (sink != null) {
           try {
             await sink.flush();
@@ -161,7 +258,7 @@ class StreamProxy {
               if (await partFile.exists()) await partFile.delete();
             } catch (_) {}
           }
-          _caching.remove(track.id);
+          _caching.remove(activeTrack.id);
         }
       }
 
@@ -170,10 +267,17 @@ class StreamProxy {
       // Client đóng kết nối khi tua hoặc chuyển bài -> bỏ qua.
     } on HttpException {
       // Bỏ qua lỗi abort kết nối cục bộ.
-    } catch (_) {
+    } catch (e) {
+      if (track != null) {
+        _lastErrors[track.id] = e.toString();
+      }
+      AppLog.write('PROXY',
+          'stream error track=${track?.id} range=$start-$end: $e');
       try {
-        if (!res.headers.chunkedTransferEncoding) {
-          res.statusCode = HttpStatus.internalServerError;
+        if (!headersCommitted) {
+          res.statusCode = HttpStatus.badGateway;
+          res.headers.contentType = ContentType.text;
+          res.write(e.toString());
         }
         await res.close();
       } catch (_) {}

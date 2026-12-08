@@ -1,10 +1,12 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:http/http.dart' as http;
 
+import '../core/app_log.dart';
 import '../data/models.dart';
 import 'gdrive_auth.dart';
 import 'music_source.dart';
@@ -25,8 +27,13 @@ class GDriveSource implements MusicSource {
   final DriveAuth? _auth;
   final DriveTokens? _tokens;
   final String? _apiKey;
-  final http.Client _client = http.Client();
+  http.Client _client = http.Client();
   Future<void>? _refreshing;
+
+  void _resetClient() {
+    _client.close();
+    _client = http.Client();
+  }
 
   bool get _isPublic => _apiKey != null && _apiKey.isNotEmpty;
 
@@ -36,6 +43,10 @@ class GDriveSource implements MusicSource {
   Uri _withKey(Uri url) => _isPublic
       ? url.replace(queryParameters: {...url.queryParameters, 'key': _apiKey!})
       : url;
+
+  static String sanitizeError(Object e) => e
+      .toString()
+      .replaceAllMapped(RegExp(r'([?&]key=)[^&\s\)\]]+'), (m) => '${m.group(1)}***');
 
   static String _extractError(String body) {
     try {
@@ -86,19 +97,53 @@ class GDriveSource implements MusicSource {
   Future<http.Response> _get(Uri url, {Map<String, String>? headers}) async {
     final target = _withKey(url);
     for (var attempt = 0; attempt < 3; attempt++) {
-      final res = await _client.get(target, headers: {
-        if (!_isPublic) 'Authorization': 'Bearer ${await _token()}',
-        ...?headers,
-      });
-      if (!_isPublic && res.statusCode == 401 && attempt == 0) {
-        _tokens!.expiry = DateTime.fromMillisecondsSinceEpoch(0);
-        continue;
+      try {
+        final res = await _client
+            .get(target, headers: {
+              if (!_isPublic) 'Authorization': 'Bearer ${await _token()}',
+              ...?headers,
+            })
+            .timeout(const Duration(seconds: 20));
+        if (!_isPublic && res.statusCode == 401 && attempt == 0) {
+          _tokens!.expiry = DateTime.fromMillisecondsSinceEpoch(0);
+          continue;
+        }
+        if ((res.statusCode == 429 || res.statusCode >= 500) && attempt < 2) {
+          await Future.delayed(Duration(milliseconds: 500 * (attempt + 1)));
+          continue;
+        }
+        return res;
+      } on SocketException catch (e) {
+        if (attempt >= 2) {
+          AppLog.write('GDRIVE', '_get SocketException: ${sanitizeError(e)}');
+          throw SourceException('Mất kết nối mạng tới Google Drive',
+              isNetwork: true);
+        }
+        _resetClient();
+        await Future.delayed(Duration(milliseconds: 500 * (attempt + 1)));
+      } on HandshakeException catch (e) {
+        if (attempt >= 2) {
+          AppLog.write('GDRIVE', '_get HandshakeException: ${sanitizeError(e)}');
+          throw SourceException('Lỗi kết nối bảo mật (TLS) tới Google Drive',
+              isNetwork: true);
+        }
+        _resetClient();
+        await Future.delayed(Duration(milliseconds: 500 * (attempt + 1)));
+      } on TimeoutException {
+        if (attempt >= 2) {
+          throw SourceException('Google Drive phản hồi quá chậm', isNetwork: true);
+        }
+        _resetClient();
+        await Future.delayed(Duration(milliseconds: 500 * (attempt + 1)));
+      } on http.ClientException catch (e) {
+        if (attempt >= 2) {
+          AppLog.write('GDRIVE', '_get ClientException: ${sanitizeError(e)}');
+          throw SourceException('Mất kết nối mạng tới Google Drive',
+              isNetwork: true);
+        }
+        _resetClient();
+        await Future.delayed(Duration(milliseconds: 500 * (attempt + 1)));
       }
-      if ((res.statusCode == 429 || res.statusCode >= 500) && attempt < 2) {
-        await Future.delayed(Duration(milliseconds: 600 * (attempt + 1)));
-        continue;
-      }
-      return res;
     }
     throw SourceException('Google Drive không phản hồi', isNetwork: true);
   }
@@ -185,25 +230,96 @@ class GDriveSource implements MusicSource {
   @override
   Stream<List<int>> openRead(String ref, int start, int endInclusive) async* {
     final target = _withKey(_media(ref));
-    for (var attempt = 0; attempt < 2; attempt++) {
-      final req = http.Request('GET', target)
-        ..headers['Range'] = 'bytes=$start-$endInclusive';
-      if (!_isPublic) {
-        req.headers['Authorization'] = 'Bearer ${await _token()}';
-      }
-      final res = await _client.send(req);
-      if (!_isPublic && res.statusCode == 401 && attempt == 0) {
-        await res.stream.drain<void>();
-        _tokens!.expiry = DateTime.fromMillisecondsSinceEpoch(0);
-        continue;
-      }
-      if (res.statusCode != 206 && res.statusCode != 200) {
-        await res.stream.drain<void>();
-        throw SourceException('Lỗi stream Drive (${res.statusCode})',
+    for (var attempt = 0; attempt < 3; attempt++) {
+      final streamClient = http.Client();
+      var yielded = false;
+      try {
+        final req = http.Request('GET', target)
+          ..headers['Range'] = 'bytes=$start-$endInclusive';
+        if (!_isPublic) {
+          req.headers['Authorization'] = 'Bearer ${await _token()}';
+        }
+        final res =
+            await streamClient.send(req).timeout(const Duration(seconds: 20));
+        if (!_isPublic && res.statusCode == 401 && attempt == 0) {
+          await res.stream.drain<void>();
+          _tokens!.expiry = DateTime.fromMillisecondsSinceEpoch(0);
+          continue;
+        }
+        if ((res.statusCode == 429 || res.statusCode >= 500) && attempt < 2) {
+          await res.stream.drain<void>();
+          await Future.delayed(Duration(milliseconds: 400 * (attempt + 1)));
+          continue;
+        }
+        if (res.statusCode != 206 && res.statusCode != 200) {
+          final errBuf = <int>[];
+          await for (final chunk in res.stream) {
+            final take = math.min(4096 - errBuf.length, chunk.length);
+            if (take > 0) errBuf.addAll(chunk.sublist(0, take));
+            if (errBuf.length >= 4096) break;
+          }
+          final detail = _extractError(utf8.decode(errBuf, allowMalformed: true));
+          AppLog.write(
+              'GDRIVE', 'openRead HTTP ${res.statusCode} ref=$ref: $detail');
+          throw SourceException(
+            'Lỗi stream Drive (${res.statusCode}): $detail',
+            isNetwork: res.statusCode >= 500 || res.statusCode == 429,
+            isAuth: res.statusCode == 401,
+          );
+        }
+        await for (final chunk in res.stream) {
+          yielded = true;
+          yield chunk;
+        }
+        return;
+      } on SocketException catch (e) {
+        if (!yielded && attempt < 2) {
+          await Future.delayed(Duration(milliseconds: 400 * (attempt + 1)));
+          continue;
+        }
+        AppLog.write('GDRIVE', 'openRead SocketException ref=$ref: ${sanitizeError(e)}');
+        throw SourceException(
+            'Mất kết nối mạng khi tải nhạc từ Google Drive',
             isNetwork: true);
+      } on HandshakeException catch (e) {
+        if (!yielded && attempt < 2) {
+          await Future.delayed(Duration(milliseconds: 400 * (attempt + 1)));
+          continue;
+        }
+        AppLog.write('GDRIVE', 'openRead HandshakeException ref=$ref: ${sanitizeError(e)}');
+        throw SourceException(
+            'Lỗi kết nối bảo mật (TLS) với Google Drive',
+            isNetwork: true);
+      } on HttpException catch (e) {
+        if (!yielded && attempt < 2) {
+          await Future.delayed(Duration(milliseconds: 400 * (attempt + 1)));
+          continue;
+        }
+        AppLog.write('GDRIVE', 'openRead HttpException ref=$ref: ${sanitizeError(e)}');
+        throw SourceException(
+            'Mất kết nối mạng khi tải nhạc từ Google Drive',
+            isNetwork: true);
+      } on TimeoutException {
+        if (!yielded && attempt < 2) {
+          await Future.delayed(Duration(milliseconds: 400 * (attempt + 1)));
+          continue;
+        }
+        AppLog.write('GDRIVE', 'openRead timeout ref=$ref');
+        throw SourceException(
+            'Google Drive phản hồi quá chậm khi tải nhạc',
+            isNetwork: true);
+      } on http.ClientException catch (e) {
+        if (!yielded && attempt < 2) {
+          await Future.delayed(Duration(milliseconds: 400 * (attempt + 1)));
+          continue;
+        }
+        AppLog.write('GDRIVE', 'openRead ClientException ref=$ref: ${sanitizeError(e)}');
+        throw SourceException(
+            'Mất kết nối mạng khi tải nhạc từ Google Drive',
+            isNetwork: true);
+      } finally {
+        streamClient.close();
       }
-      yield* res.stream;
-      return;
     }
   }
 

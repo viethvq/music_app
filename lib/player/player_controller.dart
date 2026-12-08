@@ -6,6 +6,7 @@ import 'package:audio_service/audio_service.dart';
 import 'package:flutter/material.dart';
 import 'package:media_kit/media_kit.dart' hide Track;
 
+import '../core/app_log.dart';
 import '../data/library_repository.dart';
 import '../data/models.dart';
 import '../services/artwork_cache.dart';
@@ -51,6 +52,9 @@ class PlayerController extends ChangeNotifier {
 
   bool _recordedPlayForCurrent = false;
   bool _loadingTrack = false;
+  int? _retryTrackId;
+  int _retryCount = 0;
+  int? _prefetchedNextId;
 
   Timer? _sleepTimer;
   Duration? _sleepRemaining;
@@ -94,6 +98,7 @@ class PlayerController extends ChangeNotifier {
     _subs.add(_player.stream.position.listen((p) {
       _position = p;
       _checkRecordPlay(p);
+      _maybePrefetchNext(p);
       notifyListeners();
     }));
 
@@ -118,10 +123,26 @@ class PlayerController extends ChangeNotifier {
     }));
 
     _subs.add(_player.stream.error.listen((msg) {
-      if (msg.trim().isNotEmpty) {
-        _error = msg;
-        notifyListeners();
+      if (msg.trim().isEmpty) return;
+      final track = currentTrack;
+      AppLog.write('PLAYER', 'mpv error track=${track?.id}: $msg');
+      if (msg.contains('Failed to open http://127.0.0.1') &&
+          track != null &&
+          _retryTrackId == track.id &&
+          _retryCount < 2) {
+        _retryCount++;
+        final retryId = track.id;
+        final delayMs = _retryCount == 1 ? 1000 : 2500;
+        Future<void>.delayed(Duration(milliseconds: delayMs), () {
+          if (currentTrack?.id == retryId && !_loadingTrack) {
+            unawaited(_loadCurrent(autoPlay: true, isRetry: true));
+          }
+        });
+        return;
       }
+      final detail = track == null ? null : _proxy.lastErrorFor(track.id);
+      _error = (detail != null && detail.isNotEmpty) ? detail : msg;
+      notifyListeners();
     }));
 
     if (Platform.isAndroid) {
@@ -141,13 +162,28 @@ class PlayerController extends ChangeNotifier {
             androidNotificationChannelId: 'com.viethvq.channel.audio',
             androidNotificationChannelName: 'ViệtHVQ Music',
             androidNotificationOngoing: false,
-            androidStopForegroundOnPause: true,
+            androidStopForegroundOnPause: false,
           ),
         );
       } catch (_) {}
     }
 
     await applyAudioFilters();
+  }
+
+  Track? get _upcomingTrack {
+    if (_queue.isEmpty || _repeat == PlayRepeatMode.one) return null;
+    if (_index + 1 < _queue.length) return _queue[_index + 1];
+    if (_repeat == PlayRepeatMode.all && _queue.length > 1) return _queue.first;
+    return null;
+  }
+
+  void _maybePrefetchNext(Duration pos) {
+    if (!_playing || pos.inSeconds < 15) return;
+    final nextTrack = _upcomingTrack;
+    if (nextTrack == null || nextTrack.id == _prefetchedNextId) return;
+    _prefetchedNextId = nextTrack.id;
+    unawaited(_proxy.prefetch(nextTrack));
   }
 
   void _checkRecordPlay(Duration p) {
@@ -205,6 +241,7 @@ class PlayerController extends ChangeNotifier {
     final insertAt = (_index + 1).clamp(0, _queue.length);
     _queue.insert(insertAt, track);
     _originalQueue.add(track);
+    _prefetchedNextId = null;
     notifyListeners();
   }
 
@@ -216,6 +253,7 @@ class PlayerController extends ChangeNotifier {
     }
     _queue.addAll(tracks);
     _originalQueue.addAll(tracks);
+    _prefetchedNextId = null;
     notifyListeners();
   }
 
@@ -223,6 +261,7 @@ class PlayerController extends ChangeNotifier {
     if (index < 0 || index >= _queue.length) return;
     final removed = _queue.removeAt(index);
     _originalQueue.remove(removed);
+    _prefetchedNextId = null;
 
     if (_queue.isEmpty) {
       _index = -1;
@@ -248,6 +287,7 @@ class PlayerController extends ChangeNotifier {
     if (current != null) {
       _index = _queue.indexOf(current);
     }
+    _prefetchedNextId = null;
     notifyListeners();
   }
 
@@ -264,14 +304,21 @@ class PlayerController extends ChangeNotifier {
     await stop();
   }
 
-  Future<void> _loadCurrent({required bool autoPlay}) async {
+  Future<void> _loadCurrent({required bool autoPlay, bool isRetry = false}) async {
     final track = currentTrack;
     if (track == null) return;
     _loadingTrack = true;
     _error = null;
+    _prefetchedNextId = null;
+    if (!isRetry) {
+      _retryTrackId = track.id;
+      _retryCount = 0;
+      _proxy.clearError(track.id);
+    }
     _position = Duration.zero;
     _duration = track.duration;
     _recordedPlayForCurrent = false;
+    _syncMediaSession();
     notifyListeners();
 
     unawaited(_updateAccentColor(track.coverKey));
@@ -413,6 +460,7 @@ class PlayerController extends ChangeNotifier {
         _index = cur != null ? _queue.indexOf(cur) : -1;
       }
     }
+    _prefetchedNextId = null;
     notifyListeners();
   }
 
@@ -422,6 +470,7 @@ class PlayerController extends ChangeNotifier {
       PlayRepeatMode.all => PlayRepeatMode.one,
       PlayRepeatMode.one => PlayRepeatMode.off,
     };
+    _prefetchedNextId = null;
     notifyListeners();
   }
 
@@ -506,8 +555,9 @@ class PlayerController extends ChangeNotifier {
     final t = currentTrack;
     _audioHandler?.syncState(
       track: t,
-      playing: _playing,
+      playing: _playing || _loadingTrack,
       buffering: _buffering,
+      loading: _loadingTrack,
       position: _position,
       duration: duration,
       artFile: _artwork.fileOf(t?.coverKey),
