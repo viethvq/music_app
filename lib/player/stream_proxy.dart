@@ -41,15 +41,16 @@ class StreamProxy {
 
   /// Tải ngầm trước bài hát kế tiếp vào cache đĩa khi bài hiện tại đang phát
   /// (tránh rớt mạng / DNS khi chuyển bài lúc tắt màn hình trên Android).
-  Future<void> prefetch(Track track) async {
+  /// Trả về `true` nếu bài đã có sẵn / đang được cache, `false` nếu tải thất bại.
+  Future<bool> prefetch(Track track) async {
     final total = track.size;
+    if (isCached(track)) return true;
     if (total <= 0 ||
         total > 150 * 1024 * 1024 ||
-        _settings.maxCacheMb <= 0 ||
-        isCached(track)) {
-      return;
+        _settings.maxCacheMb <= 0) {
+      return true; // Không đủ điều kiện cache -> không cần thử lại.
     }
-    if (!_caching.add(track.id)) return;
+    if (!_caching.add(track.id)) return true;
 
     final cacheFile = File(p.join(cacheDir.path, '${track.id}.cache'));
     final partFile = File(p.join(cacheDir.path, '${track.id}.part'));
@@ -70,9 +71,12 @@ class StreamProxy {
         if (await cacheFile.exists()) await cacheFile.delete();
         await partFile.rename(cacheFile.path);
         unawaited(_evictCache());
-      } else if (await partFile.exists()) {
-        await partFile.delete();
+        return true;
       }
+      if (await partFile.exists()) await partFile.delete();
+      AppLog.write('PROXY',
+          'prefetch incomplete track=${track.id}: $written/$total bytes');
+      return false;
     } catch (e) {
       AppLog.write('PROXY', 'prefetch error track=${track.id}: $e');
       try {
@@ -81,6 +85,7 @@ class StreamProxy {
       try {
         if (await partFile.exists()) await partFile.delete();
       } catch (_) {}
+      return false;
     } finally {
       _caching.remove(track.id);
     }

@@ -46,7 +46,8 @@ if (Test-Path $manifestPath) {
         '<uses-permission android:name="android.permission.WAKE_LOCK"/>',
         '<uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>',
         '<uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK"/>',
-        '<uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>'
+        '<uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>',
+        '<uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS"/>'
     )
     $missingPerms = ($perms | Where-Object { $xml -notmatch [regex]::Escape($_) }) -join "`n    "
     if ($missingPerms) {
@@ -61,9 +62,8 @@ if (Test-Path $manifestPath) {
         $xml = $xml -replace 'android:label="[^"]+"', 'android:label="ViệtHVQ Music"'
     }
 
-    if ($xml -notmatch 'com\.ryanheise\.audioservice\.AudioServiceActivity') {
-        $xml = $xml -replace 'android:name="\.MainActivity"', 'android:name="com.ryanheise.audioservice.AudioServiceActivity"'
-    }
+    # MainActivity ke thua AudioServiceActivity (xem buoc 1b) -> giu android:name=".MainActivity"
+    $xml = $xml -replace 'android:name="com\.ryanheise\.audioservice\.AudioServiceActivity"', 'android:name=".MainActivity"'
 
     if ($xml -notmatch 'com\.ryanheise\.audioservice\.AudioService"') {
         $serviceBlock = @'
@@ -91,6 +91,78 @@ if (Test-Path $manifestPath) {
 
     Set-Content -Encoding UTF8 -Path $manifestPath -Value $xml
     Write-Host 'Da cap nhat AndroidManifest.xml' -ForegroundColor Green
+}
+
+# 1b. MainActivity ke thua AudioServiceActivity + kenh tat toi uu pin
+$mainActivity = Join-Path $root 'android\app\src\main\kotlin\com\viethvq\music_app\MainActivity.kt'
+if ((Test-Path $mainActivity) -and ((Get-Content -Raw -Encoding UTF8 $mainActivity) -notmatch 'AudioServiceActivity')) {
+    $kt = @'
+package com.viethvq.music_app
+
+import android.annotation.SuppressLint
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import android.os.PowerManager
+import android.provider.Settings
+import com.ryanheise.audioservice.AudioServiceActivity
+import io.flutter.embedding.engine.FlutterEngine
+import io.flutter.plugin.common.MethodChannel
+
+class MainActivity : AudioServiceActivity() {
+    override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
+        super.configureFlutterEngine(flutterEngine)
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, CHANNEL)
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "isIgnoringBatteryOptimizations" -> result.success(isIgnoring())
+                    "requestIgnoreBatteryOptimizations" -> result.success(requestIgnore())
+                    "openAppSettings" -> result.success(openAppSettings())
+                    else -> result.notImplemented()
+                }
+            }
+    }
+
+    private fun isIgnoring(): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return true
+        val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
+        return pm.isIgnoringBatteryOptimizations(packageName)
+    }
+
+    @SuppressLint("BatteryLife")
+    private fun requestIgnore(): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return true
+        return try {
+            startActivity(
+                Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS)
+                    .setData(Uri.parse("package:$packageName"))
+            )
+            true
+        } catch (e: Exception) {
+            openAppSettings()
+        }
+    }
+
+    private fun openAppSettings(): Boolean {
+        return try {
+            startActivity(
+                Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS)
+                    .setData(Uri.parse("package:$packageName"))
+            )
+            true
+        } catch (e: Exception) {
+            false
+        }
+    }
+
+    companion object {
+        private const val CHANNEL = "com.viethvq.music_app/battery"
+    }
+}
+'@
+    Set-Content -Encoding UTF8 -Path $mainActivity -Value $kt
+    Write-Host 'Da cap nhat MainActivity.kt' -ForegroundColor Green
 }
 
 # 2. Patch minSdk >= 24 (yeu cau cua dart_smb2) va cau hinh ky release Android

@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../../app.dart';
 import '../../core/utils.dart';
+import '../../services/battery_optimization.dart';
 import '../player/equalizer_sheet.dart';
 
 class SettingsScreen extends StatefulWidget {
@@ -11,15 +12,38 @@ class SettingsScreen extends StatefulWidget {
   State<SettingsScreen> createState() => _SettingsScreenState();
 }
 
-class _SettingsScreenState extends State<SettingsScreen> {
+class _SettingsScreenState extends State<SettingsScreen>
+    with WidgetsBindingObserver {
   int _streamBytes = 0;
   int _artBytes = 0;
   int _offlineBytes = 0;
+  bool? _batteryIgnored;
 
   @override
   void initState() {
     super.initState();
-    WidgetsBinding.instance.addPostFrameCallback((_) => _refreshSizes());
+    WidgetsBinding.instance.addObserver(this);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _refreshSizes();
+      _refreshBattery();
+    });
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) _refreshBattery();
+  }
+
+  Future<void> _refreshBattery() async {
+    if (!BatteryOptimization.isSupported) return;
+    final v = await BatteryOptimization.isIgnoring();
+    if (mounted) setState(() => _batteryIgnored = v);
   }
 
   Future<void> _refreshSizes() async {
@@ -133,6 +157,53 @@ class _SettingsScreenState extends State<SettingsScreen> {
               ),
             ),
             const SizedBox(height: 14),
+
+            if (BatteryOptimization.isSupported) ...[
+              Card(
+                child: Padding(
+                  padding: const EdgeInsets.all(16),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Text('Phát nhạc nền',
+                          style: TextStyle(
+                              fontSize: 16, fontWeight: FontWeight.w700)),
+                      ListTile(
+                        contentPadding: EdgeInsets.zero,
+                        leading: Icon(
+                          _batteryIgnored == true
+                              ? Icons.battery_charging_full_rounded
+                              : Icons.battery_alert_rounded,
+                          color: _batteryIgnored == true
+                              ? scheme.primary
+                              : scheme.error,
+                        ),
+                        title: const Text('Tắt tối ưu pin cho ViệtHVQ Music'),
+                        subtitle: Text(_batteryIgnored == true
+                            ? 'Đã tắt – app giữ mạng khi tắt màn hình'
+                            : 'Nên tắt để không bị mất mạng / lỗi chuyển bài khi tắt màn hình'),
+                        trailing: _batteryIgnored == true
+                            ? null
+                            : FilledButton.tonal(
+                                onPressed: BatteryOptimization.request,
+                                child: const Text('Tắt'),
+                              ),
+                      ),
+                      ListTile(
+                        contentPadding: EdgeInsets.zero,
+                        leading: const Icon(Icons.settings_applications_rounded),
+                        title: const Text('Mở cài đặt ứng dụng'),
+                        subtitle: const Text(
+                            'MIUI/HyperOS: Tiết kiệm pin → Không giới hạn, bật Tự khởi động'),
+                        trailing: const Icon(Icons.open_in_new_rounded),
+                        onTap: BatteryOptimization.openAppSettings,
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+              const SizedBox(height: 14),
+            ],
 
             // Bộ nhớ đệm
             Card(

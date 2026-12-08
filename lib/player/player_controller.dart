@@ -54,7 +54,11 @@ class PlayerController extends ChangeNotifier {
   bool _loadingTrack = false;
   int? _retryTrackId;
   int _retryCount = 0;
+  Timer? _retryTimer;
   int? _prefetchedNextId;
+
+  /// Thời gian chờ giữa các lần thử mở lại bài khi mất mạng (tổng ~2 phút).
+  static const _retryDelays = [2, 4, 8, 15, 30, 60];
 
   Timer? _sleepTimer;
   Duration? _sleepRemaining;
@@ -81,13 +85,15 @@ class PlayerController extends ChangeNotifier {
   Future<void> init() async {
     _player = Player(
       configuration: const PlayerConfiguration(
-        bufferSize: 32 * 1024 * 1024,
+        // Đủ chứa trọn 1 bài FLAC ~5-6 phút -> rớt mạng giữa bài vẫn phát tiếp.
+        bufferSize: 64 * 1024 * 1024,
         title: 'ViệtHVQ Music',
       ),
     );
 
     await _player.setVolume(_settings.volume * 100);
     await _player.setRate(_settings.playbackSpeed);
+    await _configureNetwork();
 
     _subs.add(_player.stream.playing.listen((v) {
       _playing = v;
@@ -122,28 +128,7 @@ class PlayerController extends ChangeNotifier {
       }
     }));
 
-    _subs.add(_player.stream.error.listen((msg) {
-      if (msg.trim().isEmpty) return;
-      final track = currentTrack;
-      AppLog.write('PLAYER', 'mpv error track=${track?.id}: $msg');
-      if (msg.contains('Failed to open http://127.0.0.1') &&
-          track != null &&
-          _retryTrackId == track.id &&
-          _retryCount < 2) {
-        _retryCount++;
-        final retryId = track.id;
-        final delayMs = _retryCount == 1 ? 1000 : 2500;
-        Future<void>.delayed(Duration(milliseconds: delayMs), () {
-          if (currentTrack?.id == retryId && !_loadingTrack) {
-            unawaited(_loadCurrent(autoPlay: true, isRetry: true));
-          }
-        });
-        return;
-      }
-      final detail = track == null ? null : _proxy.lastErrorFor(track.id);
-      _error = (detail != null && detail.isNotEmpty) ? detail : msg;
-      notifyListeners();
-    }));
+    _subs.add(_player.stream.error.listen(_onPlayerError));
 
     if (Platform.isAndroid) {
       try {
@@ -171,6 +156,69 @@ class PlayerController extends ChangeNotifier {
     await applyAudioFilters();
   }
 
+  /// Tăng độ bền mạng của libmpv: chờ lâu hơn và tự kết nối lại khi luồng bị ngắt.
+  Future<void> _configureNetwork() async {
+    final platform = _player.platform;
+    if (platform is! NativePlayer) return;
+    try {
+      await platform.setProperty('network-timeout', '60');
+      await platform.setProperty('stream-lavf-o',
+          'reconnect=1,reconnect_streamed=1,reconnect_on_network_error=1,reconnect_delay_max=10');
+    } catch (_) {}
+  }
+
+  static final _fatalHttp = RegExp(r'\((400|401|403|404)\)');
+
+  void _onPlayerError(String msg) {
+    if (msg.trim().isEmpty) return;
+    final track = currentTrack;
+    AppLog.write('PLAYER', 'mpv error track=${track?.id}: $msg');
+    if (track == null) {
+      _error = msg;
+      notifyListeners();
+      return;
+    }
+
+    final detail = _proxy.lastErrorFor(track.id);
+    final isOpenFail = msg.contains('Failed to open') ||
+        msg.contains('127.0.0.1') ||
+        msg.toLowerCase().contains('network');
+    final fatal = detail != null && _fatalHttp.hasMatch(detail);
+
+    if (isOpenFail &&
+        !fatal &&
+        _retryTrackId == track.id &&
+        _retryCount < _retryDelays.length) {
+      final delay = _retryDelays[_retryCount];
+      _retryCount++;
+      final retryId = track.id;
+      _error =
+          'Đang chờ kết nối mạng… thử lại sau ${delay}s (lần $_retryCount/${_retryDelays.length})';
+      notifyListeners();
+      _retryTimer?.cancel();
+      _retryTimer = Timer(Duration(seconds: delay), () {
+        _retryTimer = null;
+        if (currentTrack?.id == retryId && !_loadingTrack) {
+          unawaited(_loadCurrent(autoPlay: true, isRetry: true));
+        }
+      });
+      return;
+    }
+
+    _error = _friendlyError(msg, detail);
+    notifyListeners();
+  }
+
+  String _friendlyError(String msg, String? detail) {
+    if (detail != null && detail.isNotEmpty) {
+      return '${detail.replaceFirst('SourceException: ', '')} · Bấm Phát để thử lại';
+    }
+    if (msg.contains('127.0.0.1') || msg.contains('Failed to open')) {
+      return 'Không mở được bài hát (mất kết nối mạng hoặc nguồn nhạc không phản hồi) · Bấm Phát để thử lại';
+    }
+    return msg;
+  }
+
   Track? get _upcomingTrack {
     if (_queue.isEmpty || _repeat == PlayRepeatMode.one) return null;
     if (_index + 1 < _queue.length) return _queue[_index + 1];
@@ -179,11 +227,18 @@ class PlayerController extends ChangeNotifier {
   }
 
   void _maybePrefetchNext(Duration pos) {
-    if (!_playing || pos.inSeconds < 15) return;
+    if (!_playing || pos.inSeconds < 5) return;
     final nextTrack = _upcomingTrack;
     if (nextTrack == null || nextTrack.id == _prefetchedNextId) return;
-    _prefetchedNextId = nextTrack.id;
-    unawaited(_proxy.prefetch(nextTrack));
+    final id = nextTrack.id;
+    _prefetchedNextId = id;
+    unawaited(_proxy.prefetch(nextTrack).then((ok) {
+      if (ok) return;
+      // Tải trước thất bại (mất mạng) -> cho phép thử lại sau 15s.
+      Future<void>.delayed(const Duration(seconds: 15), () {
+        if (_prefetchedNextId == id) _prefetchedNextId = null;
+      });
+    }));
   }
 
   void _checkRecordPlay(Duration p) {
@@ -308,13 +363,15 @@ class PlayerController extends ChangeNotifier {
     final track = currentTrack;
     if (track == null) return;
     _loadingTrack = true;
-    _error = null;
     _prefetchedNextId = null;
     if (!isRetry) {
+      _error = null;
+      _retryTimer?.cancel();
+      _retryTimer = null;
       _retryTrackId = track.id;
       _retryCount = 0;
-      _proxy.clearError(track.id);
     }
+    _proxy.clearError(track.id);
     _position = Duration.zero;
     _duration = track.duration;
     _recordedPlayForCurrent = false;
@@ -377,12 +434,19 @@ class PlayerController extends ChangeNotifier {
       await _loadCurrent(autoPlay: true);
       return;
     }
+    if (_error != null && currentTrack != null) {
+      // Đang lỗi / đang chờ thử lại -> mở lại bài ngay.
+      await _loadCurrent(autoPlay: true);
+      return;
+    }
     await _player.play();
   }
 
   Future<void> pause() => _player.pause();
 
   Future<void> stop() async {
+    _retryTimer?.cancel();
+    _retryTimer = null;
     await _player.stop();
     _playing = false;
     _position = Duration.zero;
@@ -567,6 +631,7 @@ class PlayerController extends ChangeNotifier {
   @override
   void dispose() {
     _sleepTimer?.cancel();
+    _retryTimer?.cancel();
     for (final s in _subs) {
       unawaited(s.cancel());
     }
