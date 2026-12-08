@@ -61,10 +61,16 @@ class StreamProxy {
     try {
       final source = await _sources.get(track.sourceId);
       sink = partFile.openWrite();
+      var sinceFlush = 0;
       await for (final chunk
           in _openResumable(source, track.ref, 0, total - 1, total)) {
         sink.add(chunk);
         written += chunk.length;
+        sinceFlush += chunk.length;
+        if (sinceFlush >= 512 * 1024) {
+          await sink.flush();
+          sinceFlush = 0;
+        }
       }
       await sink.flush();
       await sink.close();
@@ -230,6 +236,7 @@ class StreamProxy {
 
         if (hasFirst) {
           var sinceFlush = 0;
+          var sinceSinkFlush = 0;
           var hasMore = true;
           while (hasMore) {
             final chunk = iter.current;
@@ -237,9 +244,14 @@ class StreamProxy {
             res.add(chunk);
             written += chunk.length;
             sinceFlush += chunk.length;
+            if (sink != null) sinceSinkFlush += chunk.length;
             if (sinceFlush >= 256 * 1024) {
               await res.flush();
               sinceFlush = 0;
+            }
+            if (sink != null && sinceSinkFlush >= 512 * 1024) {
+              await sink.flush();
+              sinceSinkFlush = 0;
             }
             hasMore = await iter.moveNext();
           }

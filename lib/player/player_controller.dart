@@ -89,8 +89,8 @@ class PlayerController extends ChangeNotifier {
   Future<void> init() async {
     _player = Player(
       configuration: PlayerConfiguration(
-        // Android dùng 24 MB để tránh bị LMK kill khi chạy nền; Windows dùng 64 MB.
-        bufferSize: Platform.isAndroid ? 24 * 1024 * 1024 : 64 * 1024 * 1024,
+        // Android dùng 8 MB (kết hợp prefetch đĩa) để giữ RSS thấp, tránh LMK kill; Windows dùng 64 MB.
+        bufferSize: Platform.isAndroid ? 8 * 1024 * 1024 : 64 * 1024 * 1024,
         title: 'ViệtHVQ Music',
       ),
     );
@@ -186,6 +186,10 @@ class PlayerController extends ChangeNotifier {
       await platform.setProperty('network-timeout', '60');
       await platform.setProperty('stream-lavf-o',
           'reconnect=1,reconnect_streamed=1,reconnect_on_network_error=1,reconnect_delay_max=10');
+      if (Platform.isAndroid) {
+        // Mặc định libmpv giữ 50 MiB back-buffer -> hạ xuống 4 MiB để giảm RSS nền.
+        await platform.setProperty('demuxer-max-back-bytes', '4MiB');
+      }
     } catch (_) {}
   }
 

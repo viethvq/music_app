@@ -79,9 +79,26 @@ class AuroraApp extends StatefulWidget {
   State<AuroraApp> createState() => _AuroraAppState();
 }
 
-class _AuroraAppState extends State<AuroraApp> {
+class _AuroraAppState extends State<AuroraApp> with WidgetsBindingObserver {
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (Platform.isAndroid &&
+        (state == AppLifecycleState.paused ||
+            state == AppLifecycleState.hidden)) {
+      // Giải phóng RAM ảnh giải nén khi màn hình tắt/xuống nền (sẽ đọc lại tức thì từ cache đĩa).
+      PaintingBinding.instance.imageCache.clear();
+    }
+  }
+
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     // Trên Android, Activity có thể bị hệ thống thu hồi trong lúc AudioService
     // vẫn đang phát nhạc nền -> không tự huỷ Player & StreamProxy.
     if (!Platform.isAndroid) {

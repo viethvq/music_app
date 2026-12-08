@@ -24,6 +24,11 @@ import 'sources/source_manager.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  if (Platform.isAndroid) {
+    // Giữ cache ảnh giải nén ở mức thấp trên Android để hạn chế bị LMK kill khi chạy nền.
+    PaintingBinding.instance.imageCache.maximumSizeBytes = 24 * 1024 * 1024;
+    PaintingBinding.instance.imageCache.maximumSize = 80;
+  }
   MediaKit.ensureInitialized();
 
   final supportDir = await getApplicationSupportDirectory();
