@@ -10,8 +10,8 @@
 - **Thêm kho Google Drive trong app (Link/Folder ID + API Key):** Dán trực tiếp Link thư mục chia sẻ hoặc Folder ID; có thể để trống ô API Key để dùng luôn key mặc định của app hoặc nhập key riêng, bấm **Kiểm tra** trước khi lưu.
 - **Kết nối NAS SMB2/SMB3 (`dart_smb2` / `libsmb2`):** Hỗ trợ IP/hostname LAN, **domain public** (ví dụ `abc.name.vn`), cổng NAT tuỳ chỉnh, bắt buộc mã hoá SMB3 (`AES-GCM`/`AES-CCM`), tự động kết nối lại; không sử dụng SMBv1.
 - **Tải danh mục < 1 giây & ảnh bìa tải lười:** Nhúng sẵn `catalog/catalog.json.gz` v2 (~37 KB cho ~450 bài) kèm đồng bộ ngầm qua `ETag`; ảnh bìa khử trùng lặp SHA-1 trong `catalog/covers/` chỉ tải những album thực sự hiển thị rồi lưu cache đĩa vĩnh viễn. Các kho người dùng tự thêm hỗ trợ duyệt thư mục song song + hiện danh sách bài hát nhanh trước khi đọc tag nền.
-- **Phát nhạc chất lượng cao (`media_kit` / `libmpv`):** Hỗ trợ `MP3`, `FLAC`, `M4A`, `MP4`, `AAC`, `ALAC`, `OGG`, `OGA`, `Opus`, `WAV`, `AIF`, `AIFF`, `WMA`, `APE`, `WV`, `DSF`, `DFF`, `MKA`, `WebM`; tua bài mượt qua proxy HTTP Range cục bộ.
-- **Thư viện & Trải nghiệm phát nhạc:** Đọc metadata từng phần (`TagReader` cho ID3v1/v2, FLAC, Vorbis/Opus, MP4/M4A, WAV, DSF); tìm kiếm tiếng Việt không dấu; duyệt theo Album, Nghệ sĩ, Bài hát, Thể loại, Thư mục, Playlist (kéo thả sắp xếp), Yêu thích, Ngoại tuyến; Material 3 + màu nhấn động theo ảnh bìa, Equalizer 10-band + ReplayGain + tốc độ phát, lời bài hát đồng bộ (`.lrc` cạnh file / nhúng / LRCLIB), hẹn giờ tắt nhạc, điều khiển màn hình khoá Android (`audio_service`), biểu tượng nhận diện đồng bộ trên Windows & Android.
+- **Phát nhạc chất lượng cao & bền bỉ khi chạy nền (`media_kit` / `libmpv`):** Hỗ trợ `MP3`, `FLAC`, `M4A`, `MP4`, `AAC`, `ALAC`, `OGG`, `OGA`, `Opus`, `WAV`, `AIF`, `AIFF`, `WMA`, `APE`, `WV`, `DSF`, `DFF`, `MKA`, `WebM`; dùng `Playlist` native chuyển bài mượt, proxy HTTP Range cục bộ tự nối tiếp khi rớt mạng giữa chừng, tải trước bài kế tiếp (`prefetch`), tự thử lại khi mất mạng và giữ Foreground Service + `AudioFocus` ổn định trên Android 13–16.
+- **Thư viện & Trải nghiệm phát nhạc:** Đọc metadata từng phần (`TagReader` cho ID3v1/v2, FLAC, Vorbis/Opus, MP4/M4A, WAV, DSF); tìm kiếm tiếng Việt không dấu; duyệt theo Album, Nghệ sĩ, Bài hát, Thể loại, Thư mục, Playlist (kéo thả sắp xếp), Yêu thích, Ngoại tuyến; Material 3 + màu nhấn động theo ảnh bìa, Equalizer 10-band + ReplayGain (tuỳ chọn, mặc định tắt để đồng nhất âm lượng giữa các kho) + tốc độ phát, lời bài hát đồng bộ (`.lrc` cạnh file / nhúng / LRCLIB), hẹn giờ tắt nhạc, điều khiển màn hình khoá/thanh thông báo Android (`audio_service`), mục **Cài đặt → Phát nhạc nền** hỗ trợ tắt tối ưu pin & kiểm tra quyền thông báo, biểu tượng nhận diện đồng bộ trên Windows & Android.
 
 ---
 
@@ -35,8 +35,8 @@ PlayerController (media_kit + 10-band EQ + ReplayGain + audio_service)
 | `lib/data/` | `models.dart` (`SourceConfig`, `Track`, `Album`, `Artist`, `Playlist`, `PlayRepeatMode`), `database.dart` (SQLite WAL), `library_repository.dart`. |
 | `lib/sources/` | `music_source.dart`, `smb_source.dart` (`Smb2Pool`), `gdrive_auth.dart` (`BuiltInPublicDrive` + lớp OAuth), `gdrive_source.dart` (`publicApiKey`, `extractFolderId`, `testPublicFolder`), `source_manager.dart`. |
 | `lib/scanner/` | `tag_reader.dart` (partial-read metadata & ảnh bìa), `library_scanner.dart` (duyệt thư mục song song + hiện nhanh 2 pha + 8 luồng cho Drive). |
-| `lib/player/` | `stream_proxy.dart`, `offline_manager.dart`, `audio_handler.dart`, `player_controller.dart`. |
-| `lib/services/` | `secure_store.dart`, `artwork_cache.dart` (cache đĩa + tải lười từ `coversBaseUrl`), `settings_service.dart`, `lyrics_service.dart`, `catalog_service.dart`. |
+| `lib/player/` | `stream_proxy.dart` (proxy HTTP Range, tự nối tiếp khi đứt mạng, `prefetch` bài kế tiếp), `offline_manager.dart`, `audio_handler.dart`, `player_controller.dart` (`Playlist` native, thử lại mạng, EQ/ReplayGain, `AudioFocus`). |
+| `lib/services/` | `secure_store.dart`, `artwork_cache.dart` (cache đĩa + tải lười từ `coversBaseUrl`), `settings_service.dart`, `lyrics_service.dart`, `catalog_service.dart`, `battery_optimization.dart` (tắt tối ưu pin, quyền thông báo, `AudioFocus`, chẩn đoán thoát app Android). |
 | `lib/ui/` | `theme.dart`, `shell/app_shell.dart`, `player/` (Now Playing, EQ, Lyrics), `screens/` (Home, Library, Detail, Search, Sources, Settings, SMB/GDrive dialogs), `widgets/`. |
 | `tool/`, `.github/workflows/`, `catalog/` | `tool/build_catalog.dart` (quét tăng dần xuất `catalog.json.gz` v2 + `catalog/covers/<sha1>.img`), `update_catalog.yml` (GitHub Actions chạy mỗi 6 giờ hoặc chạy tay). |
 | `packaging/` | `windows/aurora_music.iss` (Inno Setup + icon app), `android/key.properties.example`, cùng cấu hình cục bộ được `.gitignore` (`gdrive_oauth.json`, `gdrive_public.json`). |
@@ -46,7 +46,7 @@ PlayerController (media_kit + 10-band EQ + ReplayGain + audio_service)
 
 | Thành phần lưu trữ | Cơ chế hoạt động | Giới hạn & Dọn dẹp |
 | --- | --- | --- |
-| **Tầng phát (`StreamProxy`)** | Phát theo thứ tự ưu tiên: `offline/` -> `streams/<id>.cache` -> stream từng đoạn byte (`Range: bytes=...`) trực tiếp từ Drive/NAS. | File tạm `.part` tự xoá ngay nếu chuyển bài giữa chừng; chỉ lưu `.cache` khi nghe trọn vẹn bài (`<= 150 MB`). |
+| **Tầng phát (`StreamProxy`)** | Phát theo thứ tự ưu tiên: `offline/` -> `streams/<id>.cache` -> stream từng đoạn byte (`Range: bytes=...`) trực tiếp từ Drive/NAS, tự nối lại tối đa 3 lần nếu rớt kết nối giữa bài và tải trước bài kế tiếp ở giây thứ 5. | File tạm `.part` tự xoá ngay nếu chuyển bài giữa chừng; chỉ lưu `.cache` khi nghe trọn vẹn bài (`<= 150 MB`). |
 | **Cache nhạc (`streams/`)** | Tránh tốn lại băng thông/quota khi nghe lại bài cũ. | Giới hạn mặc định **1 GB** (chỉnh được trong **Cài đặt**), tự xoá bài **lâu không nghe nhất (LRU)**; có nút **Xoá bộ nhớ đệm**. |
 | **Ảnh bìa (`artwork/`)** | Chỉ tải lười những album người dùng mở xem hoặc phát. | Toàn bộ 67 ảnh kho mặc định hiện chỉ **~13 MB** (chỉ tải các ảnh bạn xem). |
 | **Danh mục (`library.db`)** | Nạp từ `catalog.json.gz` trong ~60 ms. | Rất nhẹ (**< 1–2 MB**). |
@@ -197,6 +197,8 @@ Người dùng cuối có thể tự thêm thư mục Drive chia sẻ công khai
 | Không hiện ảnh bìa / log ghi `[CAT] syncFromUrl HTTP 404` | Repo GitHub chứa `catalog/` đang để **Private**. Vào GitHub repo -> **Settings -> General -> Danger Zone -> Change visibility -> Make public** rồi mở lại app. |
 | 1 bài hát báo lỗi `403 downloadQuotaExceeded` | Quá nhiều lượt nghe cùng 1 file nặng trong 24h nên chạm giới hạn băng thông tạm thời của Google Drive cho riêng file đó (các bài khác vẫn phát bình thường; giảm tải bằng AAC/MP3 hoặc chia kho). |
 | `Access to the path ... is denied` khi build Windows | Tiến trình `music_app.exe` trong `dist\windows-portable` đang chạy và khoá DLL. Đóng hoàn toàn ứng dụng rồi chạy lại `.\build_release.ps1`. |
+| Nhạc nền bị tắt sau ~20 phút hoặc không hiện khung điều khiển trên Android (Samsung One UI / MIUI) | Vào **Cài đặt -> Phát nhạc nền**: đảm bảo đã bật **Thông báo điều khiển nhạc nền** và **Tắt tối ưu pin**. Trên Samsung: **Pin -> Không hạn chế** và thêm app vào **Ứng dụng không bao giờ ngủ**. |
+| Âm lượng giữa các kho nhạc to nhỏ không đều | Một số kho có thẻ ReplayGain còn kho khác không có. Tắt **Cài đặt -> ReplayGain** (mặc định đã tắt) để phát đồng nhất ở mức âm lượng gốc 100%. |
 | Cần kiểm tra chi tiết lỗi kết nối / quét / đồng bộ | Mở app -> **Nguồn NAS / Drive -> Xem log** (hoặc xem file `AppData\Roaming\VietHVQ\VietHVQMusic\viethvq_music.log` trên Windows). |
 
 ---
