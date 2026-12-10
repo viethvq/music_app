@@ -16,6 +16,27 @@ class SettingsService extends ChangeNotifier {
     32, 64, 125, 250, 500, 1000, 2000, 4000, 8000, 16000,
   ];
 
+  /// 6 thanh chỉnh chất âm kiểu HiBy MSEB (-10 đến +10).
+  static const msebDefinitions = <({String title, String low, String high})>[
+    (title: 'Nhiệt độ màu âm', low: 'Mát / Sáng', high: 'Ấm áp'),
+    (title: 'Độ sâu Bass', low: 'Nhẹ', high: 'Sâu'),
+    (title: 'Lực đánh Bass', low: 'Mềm', high: 'Chắc / Nảy'),
+    (title: 'Độ dày giọng hát', low: 'Mỏng', high: 'Dày / Gần'),
+    (title: 'Độ chi tiết Treble', low: 'Dịu', high: 'Sắc nét'),
+    (title: 'Độ thoáng / Không gian', low: 'Khép', high: 'Thoáng'),
+  ];
+
+  /// Ma trận trọng số (dB / đơn vị) ánh xạ 6 thanh MSEB sang 10 dải tần EQ.
+  static const _msebWeights = <List<double>>[
+    // 32    64    125   250   500   1k    2k     4k     8k     16k
+    [0.10, 0.20, 0.30, 0.30, 0.20, 0.00, -0.10, -0.25, -0.30, -0.25], // Nhiệt độ
+    [0.50, 0.45, 0.15, 0.00, 0.00, 0.00, 0.00, 0.00, 0.00, 0.00], // Độ sâu Bass
+    [0.00, 0.15, 0.45, 0.35, 0.05, 0.00, 0.00, 0.00, 0.00, 0.00], // Lực Bass
+    [0.00, 0.00, 0.00, 0.15, 0.40, 0.45, 0.30, 0.00, 0.00, 0.00], // Giọng hát
+    [0.00, 0.00, 0.00, 0.00, 0.00, 0.00, 0.15, 0.45, 0.40, 0.10], // Chi tiết
+    [0.00, 0.00, 0.00, 0.00, 0.00, 0.00, 0.00, 0.10, 0.30, 0.50], // Độ thoáng
+  ];
+
   static const eqPresets = <String, List<double>>{
     'Phẳng': [0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
     'Tăng Bass': [6, 5, 4, 2, 0, 0, 0, 1, 2, 2],
@@ -33,9 +54,12 @@ class SettingsService extends ChangeNotifier {
   bool _eqEnabled = false;
   String _eqPreset = 'Phẳng';
   List<double> _eqBands = List<double>.filled(10, 0.0);
+  bool _msebEnabled = false;
+  List<double> _msebValues = List<double>.filled(6, 0.0);
+  bool _exclusiveAudio = false;
   bool _replayGain = false;
   double _playbackSpeed = 1.0;
-  double _volume = 0.85;
+  double _volume = 1.0;
   int _maxCacheMb = 1024;
   bool _autoScanOnStart = false;
 
@@ -44,7 +68,39 @@ class SettingsService extends ChangeNotifier {
   bool get eqEnabled => _eqEnabled;
   String get eqPreset => _eqPreset;
   List<double> get eqBands => List.unmodifiable(_eqBands);
+  bool get msebEnabled => _msebEnabled;
+  List<double> get msebValues => List.unmodifiable(_msebValues);
+  bool get exclusiveAudio => _exclusiveAudio;
   bool get replayGain => _replayGain;
+
+  /// Cộng gộp đáp tuyến EQ 10-band và 6 thanh MSEB (giới hạn an toàn -12..+12 dB).
+  List<double> effectiveEqBands() {
+    final out = List<double>.filled(eqFrequencies.length, 0.0);
+    if (_eqEnabled) {
+      for (var i = 0; i < out.length; i++) {
+        out[i] += _eqBands[i];
+      }
+    }
+    if (_msebEnabled) {
+      for (var m = 0; m < _msebValues.length; m++) {
+        final v = _msebValues[m];
+        if (v.abs() < 0.05) continue;
+        final w = _msebWeights[m];
+        for (var i = 0; i < out.length; i++) {
+          out[i] += v * w[i];
+        }
+      }
+    }
+    for (var i = 0; i < out.length; i++) {
+      out[i] = out[i].clamp(-12.0, 12.0);
+    }
+    return out;
+  }
+
+  bool get hasActiveDsp {
+    if (!_eqEnabled && !_msebEnabled) return false;
+    return effectiveEqBands().any((g) => g.abs() >= 0.1);
+  }
   double get playbackSpeed => _playbackSpeed;
   double get volume => _volume;
   int get maxCacheMb => _maxCacheMb;
@@ -80,10 +136,18 @@ class SettingsService extends ChangeNotifier {
         for (final v in bands) (v as num).toDouble().clamp(-12.0, 12.0),
       ];
     }
+    _msebEnabled = j['msebEnabled'] as bool? ?? false;
+    final mseb = j['msebValues'];
+    if (mseb is List && mseb.length == 6) {
+      _msebValues = [
+        for (final v in mseb) (v as num).toDouble().clamp(-10.0, 10.0),
+      ];
+    }
+    _exclusiveAudio = j['exclusiveAudio'] as bool? ?? false;
     _replayGain = j['replayGain'] as bool? ?? false;
     _playbackSpeed =
         ((j['playbackSpeed'] as num?)?.toDouble() ?? 1.0).clamp(0.5, 2.0);
-    _volume = ((j['volume'] as num?)?.toDouble() ?? 0.85).clamp(0.0, 1.0);
+    _volume = ((j['volume'] as num?)?.toDouble() ?? 1.0).clamp(0.0, 1.0);
     _maxCacheMb = ((j['maxCacheMb'] as num?)?.toInt() ?? 1024).clamp(128, 16384);
     _autoScanOnStart = j['autoScanOnStart'] as bool? ?? false;
   }
@@ -123,6 +187,34 @@ class SettingsService extends ChangeNotifier {
     _eqBands[index] = gainDb.clamp(-12.0, 12.0);
     _eqPreset = 'Tuỳ chỉnh';
     _scheduleSave();
+    notifyListeners();
+  }
+
+  void setMsebEnabled(bool value) {
+    if (_msebEnabled == value) return;
+    _msebEnabled = value;
+    _scheduleSave();
+    notifyListeners();
+  }
+
+  void setMsebValue(int index, double value) {
+    if (index < 0 || index >= _msebValues.length) return;
+    _msebValues[index] = value.clamp(-10.0, 10.0);
+    _scheduleSave();
+    notifyListeners();
+  }
+
+  void resetMseb() {
+    _msebValues = List<double>.filled(6, 0.0);
+    _scheduleSave();
+    notifyListeners();
+  }
+
+  void setExclusiveAudio(bool value) {
+    if (_exclusiveAudio == value) return;
+    _exclusiveAudio = value;
+    _saveTimer?.cancel();
+    unawaited(_writeNow());
     notifyListeners();
   }
 
@@ -177,6 +269,9 @@ class SettingsService extends ChangeNotifier {
         'eqEnabled': _eqEnabled,
         'eqPreset': _eqPreset,
         'eqBands': _eqBands,
+        'msebEnabled': _msebEnabled,
+        'msebValues': _msebValues,
+        'exclusiveAudio': _exclusiveAudio,
         'replayGain': _replayGain,
         'playbackSpeed': _playbackSpeed,
         'volume': _volume,

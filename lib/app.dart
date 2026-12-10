@@ -80,10 +80,36 @@ class AuroraApp extends StatefulWidget {
 }
 
 class _AuroraAppState extends State<AuroraApp> with WidgetsBindingObserver {
+  late ThemeMode _themeMode;
+  late bool _dynamicColor;
+  Color? _accentColor;
+
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    _themeMode = widget.services.settings.themeMode;
+    _dynamicColor = widget.services.settings.dynamicColor;
+    _accentColor = widget.services.player.accentColor;
+    widget.services.settings.addListener(_onThemeDepsChanged);
+    widget.services.player.addListener(_onThemeDepsChanged);
+  }
+
+  void _onThemeDepsChanged() {
+    final nextMode = widget.services.settings.themeMode;
+    final nextDyn = widget.services.settings.dynamicColor;
+    final nextAccent = widget.services.player.accentColor;
+    if (nextMode == _themeMode &&
+        nextDyn == _dynamicColor &&
+        nextAccent == _accentColor) {
+      return;
+    }
+    if (!mounted) return;
+    setState(() {
+      _themeMode = nextMode;
+      _dynamicColor = nextDyn;
+      _accentColor = nextAccent;
+    });
   }
 
   @override
@@ -98,6 +124,8 @@ class _AuroraAppState extends State<AuroraApp> with WidgetsBindingObserver {
 
   @override
   void dispose() {
+    widget.services.settings.removeListener(_onThemeDepsChanged);
+    widget.services.player.removeListener(_onThemeDepsChanged);
     WidgetsBinding.instance.removeObserver(this);
     // Trên Android, Activity có thể bị hệ thống thu hồi trong lúc AudioService
     // vẫn đang phát nhạc nền -> không tự huỷ Player & StreamProxy.
@@ -110,23 +138,20 @@ class _AuroraAppState extends State<AuroraApp> with WidgetsBindingObserver {
   @override
   Widget build(BuildContext context) {
     final services = widget.services;
+    final seed = _dynamicColor ? _accentColor : null;
     return AppScope(
       services: services,
-      child: ListenableBuilder(
-        listenable: Listenable.merge([services.settings, services.player]),
-        builder: (context, _) {
-          final seed = services.settings.dynamicColor
-              ? services.player.accentColor
-              : null;
-          return MaterialApp(
-            title: 'ViệtHVQ Music',
-            debugShowCheckedModeBanner: false,
-            themeMode: services.settings.themeMode,
-            theme: AppTheme.build(Brightness.light, seed),
-            darkTheme: AppTheme.build(Brightness.dark, seed),
-            home: const AppShell(),
-          );
-        },
+      child: MaterialApp(
+        title: 'ViệtHVQ Music',
+        debugShowCheckedModeBanner: false,
+        themeMode: _themeMode,
+        theme: AppTheme.build(Brightness.light, seed),
+        darkTheme: AppTheme.build(Brightness.dark, seed),
+        builder: Platform.isWindows
+            ? (context, child) =>
+                ExcludeSemantics(child: child ?? const SizedBox.shrink())
+            : null,
+        home: const AppShell(),
       ),
     );
   }

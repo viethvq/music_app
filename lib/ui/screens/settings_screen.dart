@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:flutter/material.dart';
 
 import '../../app.dart';
@@ -19,6 +21,7 @@ class _SettingsScreenState extends State<SettingsScreen>
   int _offlineBytes = 0;
   bool? _batteryIgnored;
   bool? _notifEnabled;
+  String _usbDacMessage = '';
 
   @override
   void initState() {
@@ -27,7 +30,17 @@ class _SettingsScreenState extends State<SettingsScreen>
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _refreshSizes();
       _refreshBattery();
+      _refreshUsbDac();
     });
+  }
+
+  Future<void> _refreshUsbDac() async {
+    if (!Platform.isAndroid) return;
+    final player = AppScope.of(context).player;
+    await player.refreshUsbDacStatus();
+    if (mounted) {
+      setState(() => _usbDacMessage = player.usbDacStatus.message);
+    }
   }
 
   @override
@@ -38,7 +51,10 @@ class _SettingsScreenState extends State<SettingsScreen>
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed) _refreshBattery();
+    if (state == AppLifecycleState.resumed) {
+      _refreshBattery();
+      _refreshUsbDac();
+    }
   }
 
   Future<void> _refreshBattery() async {
@@ -138,13 +154,51 @@ class _SettingsScreenState extends State<SettingsScreen>
                     ListTile(
                       contentPadding: EdgeInsets.zero,
                       leading: const Icon(Icons.graphic_eq_rounded),
-                      title: const Text('Bộ cân bằng âm thanh (EQ 10-band)'),
-                      subtitle: Text(settings.eqEnabled
-                          ? 'Đang bật · ${settings.eqPreset}'
-                          : 'Đang tắt'),
+                      title: const Text('Tinh chỉnh âm thanh (MSEB & EQ 10-band)'),
+                      subtitle: Text(() {
+                        final parts = <String>[];
+                        if (settings.msebEnabled) parts.add('MSEB');
+                        if (settings.eqEnabled) {
+                          parts.add('EQ (${settings.eqPreset})');
+                        }
+                        return parts.isEmpty
+                            ? 'Đang tắt · Chạm để tuỳ chỉnh chất âm'
+                            : 'Đang bật · ${parts.join(' + ')}';
+                      }()),
                       trailing: const Icon(Icons.chevron_right_rounded),
                       onTap: () => showEqualizerSheet(context),
                     ),
+                    if (Platform.isWindows)
+                      SwitchListTile(
+                        contentPadding: EdgeInsets.zero,
+                        title: const Text('WASAPI Exclusive (Bit-Perfect)'),
+                        subtitle: const Text(
+                            'Bỏ qua Windows Mixer, xuất trực tiếp ra USB DAC (chiếm độc quyền thiết bị khi phát)'),
+                        value: settings.exclusiveAudio,
+                        onChanged: (v) {
+                          settings.setExclusiveAudio(v);
+                          services.player.applyExclusiveOutput();
+                        },
+                      ),
+                    if (Platform.isAndroid)
+                      SwitchListTile(
+                        contentPadding: EdgeInsets.zero,
+                        title: const Text('USB DAC Bit-Perfect (Android 14+)'),
+                        subtitle: Text(
+                          _usbDacMessage.isNotEmpty
+                              ? _usbDacMessage
+                              : 'Bỏ qua Android mixer khi cắm USB DAC hỗ trợ Bit-Perfect',
+                        ),
+                        value: settings.exclusiveAudio,
+                        onChanged: (v) async {
+                          settings.setExclusiveAudio(v);
+                          await services.player.applyExclusiveOutput();
+                          if (mounted) {
+                            setState(() => _usbDacMessage =
+                                services.player.usbDacStatus.message);
+                          }
+                        },
+                      ),
                     SwitchListTile(
                       contentPadding: EdgeInsets.zero,
                       title: const Text('ReplayGain'),

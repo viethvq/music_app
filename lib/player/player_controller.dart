@@ -10,6 +10,7 @@ import '../core/app_log.dart';
 import '../data/library_repository.dart';
 import '../data/models.dart';
 import '../services/artwork_cache.dart';
+import '../services/audio_dsp_service.dart';
 import '../services/battery_optimization.dart';
 import '../services/settings_service.dart';
 import 'audio_handler.dart';
@@ -56,6 +57,7 @@ class PlayerController extends ChangeNotifier {
   bool _audioFocusHeld = false;
   bool _playlistLoaded = false;
   bool _bypassAudioFilters = false;
+  UsbDacStatus _usbDacStatus = UsbDacStatus.unsupported;
   int? _retryTrackId;
   int _retryCount = 0;
   Timer? _retryTimer;
@@ -66,6 +68,7 @@ class PlayerController extends ChangeNotifier {
 
   Timer? _sleepTimer;
   Duration? _sleepRemaining;
+  Timer? _filterDebounce;
 
   List<Track> get queue => List.unmodifiable(_queue);
   int get currentIndex => _index;
@@ -85,6 +88,7 @@ class PlayerController extends ChangeNotifier {
   double get speed => _settings.playbackSpeed;
   Color? get accentColor => _accentColor;
   Duration? get sleepRemaining => _sleepRemaining;
+  UsbDacStatus get usbDacStatus => _usbDacStatus;
 
   Future<void> init() async {
     _player = Player(
@@ -98,6 +102,7 @@ class PlayerController extends ChangeNotifier {
     await _applyEffectiveVolume();
     await _player.setRate(_settings.playbackSpeed);
     await _configureNetwork();
+    await applyExclusiveOutput(reloadIfPlaying: false);
 
     _subs.add(_player.stream.playing.listen((v) {
       _playing = v;
@@ -178,7 +183,7 @@ class PlayerController extends ChangeNotifier {
     await applyAudioFilters();
   }
 
-  /// Tăng độ bền mạng của libmpv: chờ lâu hơn và tự kết nối lại khi luồng bị ngắt.
+  /// Tăng độ bền mạng & chất lượng bộ giải mã/resampler của libmpv.
   Future<void> _configureNetwork() async {
     final platform = _player.platform;
     if (platform is! NativePlayer) return;
@@ -186,11 +191,79 @@ class PlayerController extends ChangeNotifier {
       await platform.setProperty('network-timeout', '60');
       await platform.setProperty('stream-lavf-o',
           'reconnect=1,reconnect_streamed=1,reconnect_on_network_error=1,reconnect_delay_max=10');
+      await platform.setProperty('gapless-audio', 'yes');
+      await platform.setProperty('audio-pitch-correction', 'yes');
       if (Platform.isAndroid) {
         // Mặc định libmpv giữ 50 MiB back-buffer -> hạ xuống 4 MiB để giảm RSS nền.
         await platform.setProperty('demuxer-max-back-bytes', '4MiB');
       }
     } catch (_) {}
+  }
+
+  /// Bật/tắt chế độ xuất âm Bit-Perfect:
+  /// - Windows: WASAPI Exclusive (bỏ qua Windows Mixer, xuất thẳng ra DAC).
+  /// - Android 14+: MIXER_BEHAVIOR_BIT_PERFECT cho USB DAC rời.
+  Future<void> applyExclusiveOutput({bool reloadIfPlaying = true}) async {
+    if (Platform.isWindows) {
+      final platform = _player.platform;
+      final needReload =
+          reloadIfPlaying && _playlistLoaded && currentTrack != null;
+      final resumePos = _position;
+      final wasPlaying = _playing;
+
+      if (needReload) {
+        _loadingTrack = true;
+      }
+
+      try {
+        // Dừng player trước để libmpv nhả hoàn toàn handle WASAPI cũ.
+        if (needReload) {
+          await _player.stop();
+          _playlistLoaded = false;
+        }
+
+        if (platform is NativePlayer) {
+          try {
+            await platform.setProperty('ao', 'wasapi');
+            await platform.setProperty(
+                'audio-exclusive', _settings.exclusiveAudio ? 'yes' : 'no');
+            await platform.setProperty('audio-channels', 'auto-safe');
+            AppLog.write('AUDIO',
+                'Windows WASAPI exclusive=${_settings.exclusiveAudio}');
+          } catch (e) {
+            AppLog.write('AUDIO', 'WASAPI exclusive error: $e');
+          }
+        }
+
+        if (needReload) {
+          // Chờ driver WASAPI Windows giải phóng thiết bị trước khi mở lại.
+          await Future<void>.delayed(const Duration(milliseconds: 200));
+          await _loadCurrent(autoPlay: wasPlaying);
+          if (resumePos > const Duration(seconds: 1)) {
+            await seek(resumePos);
+          }
+        }
+      } finally {
+        if (needReload) {
+          _loadingTrack = false;
+        }
+      }
+    } else if (Platform.isAndroid) {
+      final sr = currentTrack?.sampleRate ?? 44100;
+      _usbDacStatus = await AudioDspService.configureUsbBitPerfect(
+        enabled: _settings.exclusiveAudio,
+        sampleRate: sr > 0 ? sr : 44100,
+      );
+      AppLog.write('AUDIO',
+          'Android USB DAC: connected=${_usbDacStatus.connected} active=${_usbDacStatus.active} sr=${_usbDacStatus.sampleRate} msg=${_usbDacStatus.message}');
+      notifyListeners();
+    }
+  }
+
+  Future<void> refreshUsbDacStatus() async {
+    if (!Platform.isAndroid) return;
+    _usbDacStatus = await AudioDspService.getUsbDacStatus();
+    notifyListeners();
   }
 
   static final _fatalHttp = RegExp(r'\((400|401|403|404)\)');
@@ -616,18 +689,18 @@ class PlayerController extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// Tính âm lượng thực tế (áp dụng ReplayGain trực tiếp không qua lavfi
-  /// để tránh lỗi "Audio filter initialization failed" trên Android).
+  /// Tính âm lượng thực tế: giữ nguyên 100% khi dùng EQ/MSEB (ngang bằng VLC).
+  /// Với ReplayGain, dùng căn bậc 3 (gainDb / 60) vì libmpv dùng thang lập phương (vol/100)^3.
   Future<void> _applyEffectiveVolume() async {
     if (_muted) {
       await _player.setVolume(0);
       return;
     }
     var scale = 1.0;
-    final gain = currentTrack?.trackGain;
-    if (_settings.replayGain && gain != null && gain.abs() >= 0.1) {
-      final clamped = gain.clamp(-18.0, 12.0);
-      scale = pow(10.0, clamped / 20.0).toDouble();
+    final rg = currentTrack?.trackGain;
+    if (_settings.replayGain && rg != null && rg.abs() >= 0.1) {
+      final clamped = rg.clamp(-18.0, 12.0);
+      scale = pow(10.0, clamped / 60.0).toDouble();
     }
     final effective = (_settings.volume * 100.0 * scale).clamp(0.0, 100.0);
     await _player.setVolume(effective);
@@ -679,17 +752,50 @@ class PlayerController extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// Áp dụng Equalizer 10-band (lavfi) và ReplayGain (qua volume) lên libmpv.
+  /// Lên lịch cập nhật EQ/MSEB có debounce 80ms để không dội lệnh khi kéo Slider.
+  void scheduleAudioFilters() {
+    _filterDebounce?.cancel();
+    _filterDebounce = Timer(const Duration(milliseconds: 80), () {
+      _filterDebounce = null;
+      unawaited(applyAudioFilters());
+    });
+  }
+
+  /// Áp dụng Equalizer 10-band + MSEB và ReplayGain:
+  /// - Android: dùng DynamicsProcessing native (API 28+) + giữ af='' để 0% lỗi lavfi,
+  ///   đồng thời cập nhật sampleRate cho USB DAC Bit-Perfect (Android 14+).
+  /// - Windows: dựng chuỗi lavfi=[equalizer=...] trên libmpv.
   Future<void> applyAudioFilters() async {
     await _applyEffectiveVolume();
+
+    if (Platform.isAndroid) {
+      final bands = _settings.effectiveEqBands();
+      await AudioDspService.setAndroidEq(
+        enabled: _settings.hasActiveDsp,
+        bands: bands,
+      );
+      if (_settings.exclusiveAudio) {
+        final sr = currentTrack?.sampleRate ?? 44100;
+        _usbDacStatus = await AudioDspService.configureUsbBitPerfect(
+          enabled: true,
+          sampleRate: sr > 0 ? sr : 44100,
+        );
+      }
+      final platform = _player.platform;
+      if (platform is NativePlayer) {
+        try {
+          await platform.setProperty('af', '');
+        } catch (_) {}
+      }
+      return;
+    }
 
     final platform = _player.platform;
     if (platform is! NativePlayer) return;
 
     final filters = <String>[];
-
-    if (_settings.eqEnabled && !_bypassAudioFilters) {
-      final bands = _settings.eqBands;
+    if (_settings.hasActiveDsp && !_bypassAudioFilters) {
+      final bands = _settings.effectiveEqBands();
       for (var i = 0; i < SettingsService.eqFrequencies.length; i++) {
         final g = bands[i];
         if (g.abs() >= 0.1) {
@@ -768,6 +874,7 @@ class PlayerController extends ChangeNotifier {
   void dispose() {
     _sleepTimer?.cancel();
     _retryTimer?.cancel();
+    _filterDebounce?.cancel();
     if (_audioFocusHeld) {
       _audioFocusHeld = false;
       unawaited(BatteryOptimization.setAudioFocus(false));
